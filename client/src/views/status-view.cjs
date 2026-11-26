@@ -545,9 +545,12 @@ function createStatusView(deps) {
 		// itself and never stores a second copy of the answer. Never an automatic
 		// cleanup dry run.
 		React.useEffect(function () {
-			if (staleSignature === '') return
+			if (stalePaths.length === 0) return
 			if (typeof store.loadWorktrees !== 'function') return
-			void store.loadWorktrees({ paths: staleSignature.split('|') })
+			// T-247: stalePaths is the REQUEST body; staleSignature is only the change
+			// key, so the same render's array goes straight to the domain instead of
+			// being re-derived by splitting the key back apart.
+			void store.loadWorktrees({ paths: stalePaths })
 		}, [staleSignature])
 		// T-236: the activity timeline is its own domain with its own 5 s cadence.
 		// This page REGISTERS while mounted (the store ref-counts, so a remount never
@@ -592,6 +595,16 @@ function createStatusView(deps) {
 		 * It is deliberately not load({ refresh: true }): the board keeps its own
 		 * 2.5 s cadence and /meta its own TTL, and forcing them from here rebuilt a
 		 * host inventory nobody asked for on every click.
+		 *
+		 * T-247 — ACCEPTED LIMIT: this click re-fetches, but it does not ask the host
+		 * to re-run `git status` / `git branch --merged`. The /worktrees handler
+		 * answers the dirty/merged verdict from its own probe cache while the cached
+		 * entry is younger than 12 s (active checkout), 45 s (idle checkout) or 5 s
+		 * (last probe failed); only its `force` input bypasses that, and the store's
+		 * refresh does not send it. So a checkout modified seconds ago can still read
+		 * as clean here. That is a deliberate host-side cost trade-off, not a page
+		 * bug, and this page does not fake freshness around it: shortening or
+		 * bypassing the cache is a host change and out of scope for this task.
 		 */
 		const refreshStatusDomains = function () {
 			if (typeof store.refreshActivity === 'function') void store.refreshActivity()
