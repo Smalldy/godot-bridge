@@ -37,6 +37,14 @@ function createStatusView(deps) {
 		const [copied, setCopied] = React.useState(statusUiState.copied)
 		// T-143: bump to re-render the worktree cleanup panel (state lives in the module store).
 		const [, setCleanupTick] = React.useState(0)
+		// T-249: the cleanup panel's requests outlive a view switch, so an answer can
+		// land after the page unmounted. The ref is stable for the life of the mount:
+		// the module state still advances, but a dead page never calls setState.
+		const cleanupAlive = React.useRef(true)
+		React.useEffect(function () {
+			cleanupAlive.current = true
+			return function () { cleanupAlive.current = false }
+		}, [])
 		const dispatch = snapshot.dispatch === undefined || snapshot.dispatch === null ? { state: 'paused' } : snapshot.dispatch
 		const active = dispatch.state === 'running'
 		const counts = snapshot.counts === undefined || snapshot.counts === null ? {} : snapshot.counts
@@ -513,37 +521,78 @@ function createStatusView(deps) {
 		}
 		const wtLabelOf = function (entry) { return typeof entry.taskId === 'string' && entry.taskId !== '' ? entry.taskId : wtBaseOf(entry.path) }
 		const cleanupUi = worktreeCleanupUi
-		const wtBump = function () { setCleanupTick(function (count) { return count + 1 }) }
+		const wtBump = function () {
+			if (cleanupAlive.current !== true) return
+			setCleanupTick(function (count) { return count + 1 })
+		}
 		const stalePaths = staleWts.map(function (entry) { return String(entry.path) })
 		const staleSignature = stalePaths.join('|')
-		const wtApplyPreflight = function (outcome) {
-			const payload = outcome !== null && outcome !== undefined && outcome.ok === true && outcome.payload !== null && outcome.payload !== undefined ? outcome.payload : null
+		// A send answers { ok, payload }: the payload of a REFUSED action still carries
+		// the host's code, so a failure names the real reason instead of a generic one.
+		const wtAnswerOf = function (outcome) {
+			const answer = outcome !== null && outcome !== undefined && outcome.payload !== null && outcome.payload !== undefined && typeof outcome.payload === 'object' ? outcome.payload : null
+			return {
+				payload: answer !== null && answer.ok === true ? answer : null,
+				code: answer !== null && typeof answer.code === 'string' ? answer.code : 'worktrees-cleanup-failed',
+			}
+		}
+		/**
+		 * Apply one preflight answer.
+		 *
+		 * `auto` marks the re-probe that follows a SUCCESSFUL cleanup (T-249). Manual and
+		 * automatic differ in one way only: a manual preflight starts a new attempt and
+		 * clears the previous action result, while the automatic one belongs to the
+		 * cleanup result already on screen and keeps it. A failed automatic probe is
+		 * stored AS the preflight outcome (`{ ok: false, code }`) instead of overwriting
+		 * that result; the card renders it as the preflight error and the manual 预检
+		 * button stays the retry.
+		 */
+		const wtApplyPreflight = function (outcome, auto) {
+			const answer = wtAnswerOf(outcome)
+			const payload = answer.payload
+			const code = answer.code
+			const automatic = auto === true
 			cleanupUi.pending = false
 			if (payload !== null && payload.ok === true) {
-		cleanupUi.preflight = payload
-		const selected = {}
-		const candidates = Array.isArray(payload.candidates) ? payload.candidates : []
-		candidates.forEach(function (candidate) { if (candidate.wouldRemove === true) selected[candidate.path] = true })
-		cleanupUi.selected = selected
+				cleanupUi.preflight = payload
+				const selected = {}
+				const candidates = Array.isArray(payload.candidates) ? payload.candidates : []
+				candidates.forEach(function (candidate) { if (candidate.wouldRemove === true) selected[candidate.path] = true })
+				cleanupUi.selected = selected
 			} else {
-		cleanupUi.preflight = null
-		cleanupUi.result = { ok: false, code: payload !== null && typeof payload.code === 'string' ? payload.code : 'worktrees-cleanup-failed' }
+				cleanupUi.selected = {}
+				if (automatic === true) {
+					// T-249: keep the cleanup result and name the failed re-probe instead.
+					cleanupUi.preflight = { ok: false, code: code }
+				} else {
+					cleanupUi.preflight = null
+					cleanupUi.result = { ok: false, code: code }
+				}
 			}
 			wtBump()
 		}
-		const wtRunPreflight = function () {
+		/**
+		 * Run the cleanup DRY RUN: it asks which stale checkouts COULD go and never
+		 * removes anything. `{ auto: true }` is the post-cleanup re-probe (T-249); it
+		 * keeps the result on screen and can never overlap another preflight.
+		 */
+		const wtRunPreflight = function (options) {
 			if (cleanupUi.pending === true) return
+			const automatic = options !== undefined && options !== null && options.auto === true
 			cleanupUi.pending = true
-			cleanupUi.result = null
+			if (automatic !== true) cleanupUi.result = null
 			wtBump()
-			void store.send('worktreesCleanup', { dryRun: true }, { quiet: true }).then(wtApplyPreflight)
+			void store.send('worktreesCleanup', { dryRun: true }, { quiet: true }).then(function (outcome) {
+				wtApplyPreflight(outcome, automatic)
+			})
 		}
 		// T-146/T-236: the dirty/merged verdicts are LAZY. The WORKTREES DOMAIN owns
 		// that read — it probes only the checkouts this card shows, answers a repeat
 		// call from its 30 s cache when the cached answer covers those rows, and
 		// single-flights the request. The page therefore never fires the endpoint
-		// itself and never stores a second copy of the answer. Never an automatic
-		// cleanup dry run.
+		// itself and never stores a second copy of the answer. A render never starts a
+		// cleanup dry run; only a COMPLETED cleanup re-probes its own candidates
+		// (T-249), which is an action's answer, not a page effect.
 		React.useEffect(function () {
 			if (stalePaths.length === 0) return
 			if (typeof store.loadWorktrees !== 'function') return
@@ -563,8 +612,20 @@ function createStatusView(deps) {
 				if (typeof store.stopActivityPolling === 'function') store.stopActivityPolling()
 			}
 		}, [])
+		// T-249: a real cleanup kills the candidate set the card was showing, so every
+		// surviving row would fall back to 请先预检. Re-probe those rows here: one
+		// read-only dry run, never a delete, and skipped when nothing survived.
+		const wtAutoPreflight = function (cleanup) {
+			const removed = cleanup !== null && cleanup !== undefined && Array.isArray(cleanup.removed) ? cleanup.removed : []
+			const removedPaths = removed.map(function (entry) {
+				return String(entry !== null && typeof entry === 'object' && entry.path !== undefined ? entry.path : entry)
+			})
+			const remaining = stalePaths.filter(function (path) { return removedPaths.indexOf(path) < 0 })
+			if (remaining.length === 0) return
+			wtRunPreflight({ auto: true })
+		}
 		const wtExecute = function (paths, force) {
-			if (cleanupUi.executing === true || Array.isArray(paths) === false || paths.length === 0) return
+			if (cleanupUi.executing === true || cleanupUi.pending === true || Array.isArray(paths) === false || paths.length === 0) return
 			const body = { dryRun: false, paths: paths }
 			if (force === true) body.force = true
 			cleanupUi.executing = true
@@ -572,20 +633,22 @@ function createStatusView(deps) {
 			cleanupUi.forceConfirm = null
 			wtBump()
 			void store.send('worktreesCleanup', body, { quiet: true }).then(function (outcome) {
-		cleanupUi.executing = false
-		const payload = outcome !== null && outcome !== undefined && outcome.ok === true && outcome.payload !== null && outcome.payload !== undefined ? outcome.payload : null
-		if (payload !== null && payload.ok === true) {
-			cleanupUi.result = payload
-			cleanupUi.preflight = null
-			cleanupUi.selected = {}
-			// T-236: the cleanup CHANGED the checkouts, so the worktrees domain is
-			// re-probed explicitly (a blanket store.load() re-read the board, which
-			// has nothing to do with the rows that just disappeared).
-			if (typeof store.refreshWorktrees === 'function') void store.refreshWorktrees()
-		} else {
-			cleanupUi.result = { ok: false, code: payload !== null && typeof payload.code === 'string' ? payload.code : 'worktrees-cleanup-failed' }
-		}
-		wtBump()
+				cleanupUi.executing = false
+				const answer = wtAnswerOf(outcome)
+				const payload = answer.payload
+				if (payload !== null) {
+					cleanupUi.result = payload
+					cleanupUi.preflight = null
+					cleanupUi.selected = {}
+					// T-236: the cleanup CHANGED the checkouts, so the worktrees domain is
+					// re-probed explicitly (a blanket store.load() re-read the board, which
+					// has nothing to do with the rows that just disappeared).
+					if (typeof store.refreshWorktrees === 'function') void store.refreshWorktrees()
+					wtAutoPreflight(payload)
+				} else {
+					cleanupUi.result = { ok: false, code: answer.code }
+				}
+				wtBump()
 			})
 		}
 		/**
@@ -687,10 +750,18 @@ function createStatusView(deps) {
 		wtBadges(effective),
 		actions)
 		})
-		const preflightBlock = cleanupUi.preflight === null ? null : h('div', { className: 'gbt-wtpreview', 'data-wt-preflight': 'true' },
-			h('div', { className: 'gbt-statusnote' }, t('statusWtPreviewTitle') + ' · ' + t('statusWtPreviewKept').replace('{n}', String(Array.isArray(cleanupUi.preflight.kept) ? cleanupUi.preflight.kept.length : 0))),
-			previewRemovable.length === 0 ? h('div', { className: 'gbt-statusnote' }, t('statusWtPreviewNone')) : null,
-			previewRemovable.map(function (candidate) { return h('div', { key: 'preview-' + String(candidate.path), className: 'gbt-wtpreviewrow gbt-mono', 'data-wt-preview-path': candidate.path }, wtBaseOf(candidate.path) + ' · ' + String(candidate.why)) }))
+		// T-249: a failed AUTOMATIC re-probe is stored as the last preflight outcome
+		// ({ ok: false, code }) so the card can name it without destroying the cleanup
+		// result beside it; the rows say 请先预检 and the manual button retries.
+		const failedPreflight = cleanupUi.preflight !== null && cleanupUi.preflight.ok !== true && typeof cleanupUi.preflight.code === 'string' ? cleanupUi.preflight.code : null
+		const preflightBlock = cleanupUi.preflight === null ? null
+			: failedPreflight !== null
+				? h('div', { className: 'gbt-wtresult', 'data-wt-preflight-error': failedPreflight },
+					h('div', null, t('statusWtPreviewTitle') + ' · ' + t('error') + '：' + failedPreflight))
+				: h('div', { className: 'gbt-wtpreview', 'data-wt-preflight': 'true' },
+					h('div', { className: 'gbt-statusnote' }, t('statusWtPreviewTitle') + ' · ' + t('statusWtPreviewKept').replace('{n}', String(Array.isArray(cleanupUi.preflight.kept) ? cleanupUi.preflight.kept.length : 0))),
+					previewRemovable.length === 0 ? h('div', { className: 'gbt-statusnote' }, t('statusWtPreviewNone')) : null,
+					previewRemovable.map(function (candidate) { return h('div', { key: 'preview-' + String(candidate.path), className: 'gbt-wtpreviewrow gbt-mono', 'data-wt-preview-path': candidate.path }, wtBaseOf(candidate.path) + ' · ' + String(candidate.why)) }))
 		const resultBlock = cleanupResult === null ? null : h('div', { className: 'gbt-wtresult', 'data-wt-result': cleanupResult.ok === true ? 'ok' : 'error' },
 			cleanupResult.ok === true
 		? h('div', null, t('statusWtResult') + '：' + t('statusWtRemoved') + ' ' + String(Array.isArray(cleanupResult.removed) ? cleanupResult.removed.length : 0) + ' · ' + t('statusWtKept') + ' ' + String(Array.isArray(cleanupResult.kept) ? cleanupResult.kept.length : 0) + ' · ' + t('statusWtFailed') + ' ' + String(Array.isArray(cleanupResult.failed) ? cleanupResult.failed.length : 0))
@@ -708,7 +779,7 @@ function createStatusView(deps) {
 				? h('div', { className: 'gbt-deckempty', 'data-wt-empty': worktreeProbeState }, worktrees !== null && worktrees !== undefined && worktrees.error === 'no-git-service' ? t('statusNoGit') : worktreeProbeState === 'loading' || snapshot.source === 'loading' ? t('statusWtLoading') : t('statusWorktreesUnavailable'))
 				: h('div', { className: 'gbt-deckwtview' },
 					h('div', { className: 'gbt-deckwtool' },
-						h('button', { type: 'button', className: 'gbt-btn', 'data-action': 'worktree-preflight', disabled: cleanupUi.pending === true, onClick: wtRunPreflight }, cleanupUi.pending === true ? t('statusWtPreflighting') : t('statusWtPreflight')),
+						h('button', { type: 'button', className: 'gbt-btn', 'data-action': 'worktree-preflight', disabled: cleanupUi.pending === true, onClick: function () { wtRunPreflight() } }, cleanupUi.pending === true ? t('statusWtPreflighting') : t('statusWtPreflight')),
 						h('button', { type: 'button', className: 'gbt-btn', 'data-variant': 'primary', 'data-action': 'worktree-cleanup-safe', disabled: cleanupBusy || selectedSafePaths.length === 0, onClick: function () { wtExecute(selectedSafePaths, false) } }, t('statusWtCleanupSafe').replace('{n}', String(selectedSafePaths.length))),
 						h('span', { className: 'gbt-deckwtoolmeta' }, String(staleWts.length) + ' ' + t('statusStaleWorktrees')),
 					),
