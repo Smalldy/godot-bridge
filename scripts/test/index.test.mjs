@@ -133,8 +133,8 @@ check('the tool is registered', tools.length === 1 && tools[0].name === 'task_ce
 // for a host inventory.
 check('eight routes are registered', routes.length === 8, routes.map((route) => route.path).join(','))
 check(
-  'the routes include state, meta, action, task, list, worktrees and diagnostics',
-  ['/state', '/meta', '/action', '/task', '/list', '/worktrees', '/diagnostics'].every((path) => routes.some((route) => route.path === '/godot-bridge/task-center' + path)),
+  'the routes include state, meta, action, task, list, worktrees, activity and diagnostics',
+  ['/state', '/meta', '/action', '/task', '/list', '/worktrees', '/activity', '/diagnostics'].every((path) => routes.some((route) => route.path === '/godot-bridge/task-center' + path)),
   routes.map((route) => route.path).join(','),
 )
 check('an agent status listener is installed', listeners.some((entry) => entry.event === 'agent/status'))
