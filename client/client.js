@@ -68,6 +68,9 @@ window.__ModuleLoader__.load({
 const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 		const TC_TASK_URL = '/godot-bridge/task-center/task'
 		const TC_LIST_URL = '/godot-bridge/task-center/list'
+		// T-243: the deferred-metadata route the history drawer pages its session
+		// tab from (/meta?scope=history&includeArchived=true&limit=20&cursor=...).
+		const TC_META_URL = '/godot-bridge/task-center/meta'
 		const TC_ACTION_URL = '/godot-bridge/task-center/action'
 		const TC_PROJECT_KEY = 'godotBridge.taskCenter.project'
 		// T-96: the panel must tell the Host WHICH session it belongs to, otherwise
@@ -78,6 +81,62 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 		// an unmarked legacy value is migrated (cleared) instead of being honoured.
 		const TC_PROJECT_PREFIX = 'v2:'
 		const TC_PROJECT_MIGRATED_KEY = 'godotBridge.taskCenter.projectMigrated'
+
+		/**
+		 * T-243: ONE page of the project's SESSION history.
+		 *
+		 * /meta?scope=history is the Host's lightweight, cursor-paged session walk:
+		 * scope=history keeps the host-archived sessions (includeArchived=true), and
+		 * the answer DEFERS every other metadata block, which is what makes a long
+		 * history cheap to read. The caller's own cursor continues the SAME ordering;
+		 * with no cursor the Host answers the first page.
+		 *
+		 * `project` is the project the panel is SHOWING (the board's project), so the
+		 * history page can never describe a different project than the board next to
+		 * it. A shell without a project passes null and the Host resolves the session.
+		 *
+		 * Never throws: a transport failure resolves to an ok:false answer, which the
+		 * drawer renders as its own error state.
+		 */
+		async function tcHistorySessionsPage(options) {
+			const o = options === undefined || options === null ? {} : options
+			const params = ['scope=history', 'includeArchived=true']
+			const limit = Number.isFinite(o.limit) ? Math.max(1, Math.min(200, Math.floor(o.limit))) : 20
+			params.push('limit=' + String(limit))
+			if (typeof o.cursor === 'string' && o.cursor !== '') params.push('cursor=' + encodeURIComponent(o.cursor))
+			const project = typeof o.project === 'string' && o.project !== '' ? o.project : null
+			if (project !== null) params.push('project=' + encodeURIComponent(project))
+			const url = tcWithSession(TC_META_URL + '?' + params.join('&'))
+			try {
+				const response = await fetch(url, { headers: { accept: 'application/json' } })
+				const payload = await response.json()
+				return payload === null || payload === undefined ? { ok: false } : payload
+			} catch (error) {
+				return { ok: false, error: String((error && error.message) || error) }
+			}
+		}
+
+		/**
+		 * T-243: switch the main view to a session's conversation.
+		 *
+		 * The history drawer only KNOWS a session id; the Host owns what "opening" a
+		 * conversation means, through the same uiWorkspace service the agent tab
+		 * already uses (openSession). Returns false when this shell has no workspace
+		 * service, so the drawer can say "this shell cannot switch sessions" instead
+		 * of a silent dead click.
+		 */
+		function tcOpenSessionConversation(sessionId) {
+			if (typeof sessionId !== 'string' || sessionId === '') return false
+			try {
+				const context = typeof tcHostContext !== 'undefined' ? tcHostContext : null
+				const workspace = context !== null && context !== undefined && typeof context.get === 'function' ? context.get('uiWorkspace') : null
+				if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') return false
+				workspace.openSession(sessionId)
+				return true
+			} catch (error) {
+				return false
+			}
+		}
 
 		const TC_DICT = {
 			zh: {
@@ -149,6 +208,29 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				archiveLine: '已归档 {n} 张·{range}',
 				archiveTitle: '已归档任务',
 				archiveOpen: '查看归档',
+				// T-243: the read-only history drawer (sessions + archived cards).
+				historyOpen: '查看历史',
+				historyTitle: '历史',
+				historyTabSessions: '会话',
+				historyTabArchived: '归档卡',
+				historyLoaded: '已加载 {n}',
+				historyLoadMore: '加载更多',
+				historyLoading: '读取中…',
+				historyRetry: '重试',
+				historyLoadError: '读取历史失败，请重试。',
+				historySessionsEmpty: '没有历史会话。',
+				historyArchivedEmpty: '归档里还没有卡片。',
+				historySessionArchived: '已归档',
+				historySessionOpenFailed: '当前环境无法切换到该会话。',
+				historyEntryLine: '历史会话 {n} 个',
+				historyColSession: '会话',
+				historyColCard: '卡片',
+				historyColTitle: '标题',
+				historyColStatus: '状态',
+				historyColLastActive: '最近活动',
+				historyColCards: '卡片',
+				historyColDoneAt: '完成于',
+				historyColMerge: '合并',
 				// T-132: investigation cards (kind: investigate) on the board/detail.
 				kindLabel: '类型',
 				kindDev: '开发',
@@ -1012,6 +1094,29 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				archiveLine: '{n} archived · {range}',
 				archiveTitle: 'Archived tasks',
 				archiveOpen: 'View archived',
+				// T-243: the read-only history drawer (sessions + archived cards).
+				historyOpen: 'View history',
+				historyTitle: 'History',
+				historyTabSessions: 'Sessions',
+				historyTabArchived: 'Archived cards',
+				historyLoaded: '{n} loaded',
+				historyLoadMore: 'Load more',
+				historyLoading: 'Loading…',
+				historyRetry: 'Retry',
+				historyLoadError: 'Could not read the history; try again.',
+				historySessionsEmpty: 'No historical sessions.',
+				historyArchivedEmpty: 'The archive has no cards yet.',
+				historySessionArchived: 'archived',
+				historySessionOpenFailed: 'This shell cannot switch to that session.',
+				historyEntryLine: '{n} sessions recorded',
+				historyColSession: 'Session',
+				historyColCard: 'Card',
+				historyColTitle: 'Title',
+				historyColStatus: 'Status',
+				historyColLastActive: 'Last active',
+				historyColCards: 'Cards',
+				historyColDoneAt: 'Done',
+				historyColMerge: 'Merge',
 				// T-132: investigation cards (kind: investigate) on the board/detail.
 				kindLabel: 'Kind',
 				kindDev: 'Dev',
@@ -1963,6 +2068,18 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 									'.gbt-drawerhead{display:flex;align-items:flex-start;gap:8px;padding:14px 14px 10px;border-bottom:0.5px solid var(--dsw-alias-border-l4)}',
 			'.gbt-drawertitle{margin:0;font-size:14px;font-weight:600;line-height:1.4;flex:1;word-break:break-word}',
 			'.gbt-drawerbody{overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px}',
+			// T-243: the read-only history drawer. The two tabs are a grid table each,
+			// so the ids, times and counts line up down a page instead of floating.
+			'.gbt-historytabs{flex:none;align-self:flex-start}',
+			'.gbt-historyhead{display:grid;gap:8px;align-items:center;padding:0 9px 2px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary)}',
+			// A grid row overrides the shared done-drawer flex row (same class, later in TC_CSS).
+			'.gbt-donerow.gbt-historyrow{display:grid;align-items:center;gap:8px;padding:6px 9px;text-align:left}',
+			'.gbt-historyrow[data-history-tab="sessions"],.gbt-historyhead[data-history-tab="sessions"]{grid-template-columns:minmax(0,1fr) 84px 72px 56px}',
+			'.gbt-historyrow[data-history-tab="archived"],.gbt-historyhead[data-history-tab="archived"]{grid-template-columns:62px minmax(0,1fr) 58px 76px 72px}',
+			'.gbt-hcell{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+			'.gbt-hnum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}',
+			'.gbt-historyrow .gbt-chip{justify-self:start}',
+			'.gbt-historyfoot{display:flex;justify-content:center;padding:4px 0 2px}',
 			'.gbt-actions{display:flex;gap:6px;flex-wrap:wrap}',
 			'.gbt-meta{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:11px;margin:0}',
 			'.gbt-meta dt{color:var(--dsw-alias-label-tertiary)}',
@@ -9505,6 +9622,19 @@ function createStatusView(deps) {
 		const counts = snapshot.counts === undefined || snapshot.counts === null ? {} : snapshot.counts
 		const archivedCount = Number.isFinite(snapshot.archivedCount) ? snapshot.archivedCount : 0
 		const archiveRange = snapshot.archiveRange === undefined ? null : snapshot.archiveRange
+		// T-243: the project/session scope. The history entry near the top reads the
+		// same block the session table further down renders, so the entry can never
+		// describe a different scope than the table under it.
+		const scope = snapshot.scope !== null && snapshot.scope !== undefined && typeof snapshot.scope === 'object' ? snapshot.scope : null
+		const sessionRows = scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries.filter(function (row) { return row !== null && typeof row === 'object' }) : []
+		const currentSession = scope !== null && typeof scope.panelSession === 'string' && scope.panelSession !== '' ? scope.panelSession : null
+		// T-243: is there a history BEYOND this page? The hot scope already carries
+		// the project's whole session count and its archived count, so the entry is
+		// honest without a second request: more sessions than the hot page holds, or
+		// any host-archived session, or any archived card, means the walk has rows.
+		const archivedSessions = scope !== null && Number.isFinite(scope.archivedTotal) ? scope.archivedTotal : 0
+		const recordedSessions = scope !== null && Number.isFinite(scope.total) ? scope.total : null
+		const historyAvailable = archivedCount > 0 || archivedSessions > 0 || (scope !== null && scope.truncated === true)
 		// How full the board FILE is: the status page warns at 50%/75% of the cap
 		// long before the board would refuse to load at all.
 		const boardSize = snapshot.boardSize === undefined || snapshot.boardSize === null ? null : snapshot.boardSize
@@ -9917,8 +10047,33 @@ function createStatusView(deps) {
 				Number.isFinite(counts.investigating) && counts.investigating > 0 ? h('div', { className: 'gbt-deckmetric', 'data-kv': 'investigating', 'data-kind': 'investigate' }, h('b', null, String(counts.investigating)), h('span', null, t('statusInvestigating'))) : null,
 			),
 			panelSessionLine,
-			archivedCount > 0
-				? h('div', { className: 'gbt-deckscanline', 'data-status-archive': 'true' }, t('archiveLine').replace('{n}', String(archivedCount)).replace('{range}', archiveRange === null ? '—' : String(archiveRange.from).slice(0, 10) + ' → ' + String(archiveRange.to).slice(0, 10)), ' ', h('button', { type: 'button', className: 'gbt-linkbtn', 'data-action': 'archive-open', onClick: function () { if (props.onOpenArchive !== undefined) props.onOpenArchive() } }, t('archiveOpen')))
+			// T-243: the archive/history line. The archived-card count (with its range)
+			// keeps its own entry, and the history drawer's entry sits beside it: the
+			// drawer also walks SESSIONS, which grow with no archived card at all.
+			historyAvailable
+				? h(
+					'div',
+					{ className: 'gbt-deckscanline', 'data-status-archive': 'true', 'data-history-available': 'true' },
+					archivedCount > 0
+						? t('archiveLine').replace('{n}', String(archivedCount)).replace('{range}', archiveRange === null ? '—' : String(archiveRange.from).slice(0, 10) + ' → ' + String(archiveRange.to).slice(0, 10))
+						: t('historyEntryLine').replace('{n}', recordedSessions === null ? '—' : String(recordedSessions)),
+					' ',
+					archivedCount > 0
+						? h('button', { type: 'button', className: 'gbt-linkbtn', 'data-action': 'archive-open', onClick: function () { if (props.onOpenArchive !== undefined) props.onOpenArchive() } }, t('archiveOpen'))
+						: null,
+					' ',
+					h(
+						'button',
+						{
+							type: 'button',
+							className: 'gbt-linkbtn',
+							'data-action': 'history-open',
+							'data-history-open': 'true',
+							onClick: function () { if (typeof props.onOpenHistory === 'function') props.onOpenHistory() },
+						},
+						t('historyOpen'),
+					),
+				)
 				: null,
 			boardSizeWarn
 				? h('div', { className: 'gbt-deckscanline', 'data-status-board-size': boardSize.level, 'data-board-bytes': String(boardSize.bytes), title: boardSize.warning === null ? '' : String(boardSize.warning) }, t('statusBoardSize').replace('{mb}', String(Math.round((boardSize.bytes / (1024 * 1024)) * 10) / 10)).replace('{limit}', String(Math.round(boardSize.limit / (1024 * 1024)))).replace('{percent}', String(boardSize.percent)).replace('{n}', boardSize.headroomCards === null ? '—' : String(boardSize.headroomCards)))
@@ -10235,9 +10390,6 @@ function createStatusView(deps) {
 		// T-155 §1/§8: every participating session, aggregated PER SESSION. There is
 		// no "project team" and no primary session — the current chat session is only
 		// highlighted. Stage-role readiness lives here (not in a global warning).
-		const scope = snapshot.scope !== null && snapshot.scope !== undefined && typeof snapshot.scope === 'object' ? snapshot.scope : null
-		const sessionRows = scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries.filter(function (row) { return row !== null && typeof row === 'object' }) : []
-		const currentSession = scope !== null && typeof scope.panelSession === 'string' && scope.panelSession !== '' ? scope.panelSession : null
 		const [sessionFilter, setSessionFilterState] = React.useState(statusUi.sessionFilter)
 		const setSessionFilter = function (next) {
 			statusUi.sessionFilter = next
@@ -13161,6 +13313,424 @@ module.exports = { createGlyph }
 				return factory({ h: h })
 			})()
 
+			const historyViewModule = (function () {
+				const module = { exports: {} }
+				;(function (module, exports) {
+/**
+ * History drawer view module (T-243).
+ *
+ * Two read-only tabs over the Host's history reads:
+ *
+ *   sessions  one page of /meta?scope=history&includeArchived=true (loadSessions)
+ *   archived  one page of /list?archived=1                            (store.listTasks)
+ *
+ * The drawer NEVER polls: page 1 is requested when it opens (or a tab is shown
+ * for the first time), and every later page only from the explicit "load more"
+ * button. Each tab owns its own cursor, so switching tabs cannot consume the
+ * other tab's page position, and closing the drawer leaves the board/active
+ * lists untouched — this view only reads, it never writes.
+ *
+ * React, h, the session-page reader and the label helpers are injected by the
+ * build, so the module is Node-testable without a browser.
+ */
+function createHistoryView(deps) {
+	const React = deps.React
+	const h = deps.h
+	const loadSessions = deps.loadSessions
+	const tcAgo = deps.tcAgo
+	const tcMergeOf = deps.tcMergeOf
+	const tcMergeLabel = deps.tcMergeLabel
+	const tcMergeTone = deps.tcMergeTone
+
+	// One page is 20 rows on BOTH tabs, so "load more" means the same thing
+	// everywhere the human meets it.
+	const PAGE_LIMIT = 20
+	const TAB_KEYS = ['sessions', 'archived']
+	const STATUS_KEYS = {
+		pending: 'statusPending',
+		running: 'statusRunning',
+		reviewing: 'statusReviewing',
+		testing: 'statusTesting',
+		done: 'statusDone',
+		blocked: 'statusBlocked',
+		cancelled: 'statusCancelled',
+	}
+
+	function blankTab() {
+		return { items: [], next: null, total: null, loaded: false, loading: false, error: false, failedMore: false, token: 0 }
+	}
+
+	// The two cursors live here so a re-render (a poll elsewhere, a theme flip)
+	// keeps the pages it already has; the panel resets it before every open, so a
+	// reopened drawer never continues a walk against a project that changed.
+	const historyUi = { tab: 'sessions', sessions: blankTab(), archived: blankTab() }
+
+	/** A fresh drawer: session tab first, nothing cached, no cursor carried over. */
+	function historyReset() {
+		historyUi.tab = 'sessions'
+		historyUi.sessions = blankTab()
+		historyUi.archived = blankTab()
+	}
+
+	function isRecord(value) {
+		return value !== null && value !== undefined && typeof value === 'object' && Array.isArray(value) === false
+	}
+
+	function textOf(value) {
+		return typeof value === 'string' && value !== '' ? value : null
+	}
+
+	/**
+	 * A session page: the /meta history scope. The Host DEFERS summaries here
+	 * (that is what keeps paging cheap at any history size), so a row carries the
+	 * session's identity and its recorded activity — status and card counts come
+	 * from the panel's own live summaries, and are '—' when the panel has none.
+	 */
+	function sessionPage(payload) {
+		if (isRecord(payload) !== true || payload.ok !== true) return null
+		const meta = isRecord(payload.meta) ? payload.meta : null
+		const scope = meta !== null && isRecord(meta.scope) ? meta.scope : null
+		if (scope === null) return null
+		const rows = Array.isArray(scope.sessions) ? scope.sessions.filter(isRecord) : []
+		return {
+			items: rows
+				.map(function (row) {
+					const id = textOf(row.sessionId)
+					if (id === null) return null
+					return {
+						id: id,
+						archived: row.archived === true,
+						lastSeenAt: textOf(row.lastSeenAt),
+					}
+				})
+				.filter(function (row) { return row !== null }),
+			next: textOf(scope.nextCursor),
+			// The project's whole participant count, so the header can say "3 / 26".
+			total: Number.isFinite(scope.total) ? scope.total : null,
+		}
+	}
+
+	/** An archived-card page: the same TaskSummary shape the board renders. */
+	function archivedPage(payload) {
+		if (isRecord(payload) !== true || payload.ok !== true) return null
+		const rows = Array.isArray(payload.tasks) ? payload.tasks.filter(isRecord) : []
+		return {
+			items: rows
+				.map(function (task) {
+					// The archived list IS the archive; the (already set) flag is not needed
+					// on the row, and the summary is rendered exactly as the Host sent it.
+					return textOf(task.id) === null ? null : task
+				})
+				.filter(function (task) { return task !== null }),
+			next: textOf(payload.nextCursor),
+			// /list?archived=1 pages the archive and does not repeat its total; the
+			// drawer therefore says how many rows it has loaded, not a guess.
+			total: null,
+		}
+	}
+
+	/** When a card was finished: its merge record first, then its own done row. */
+	function doneAtOf(task) {
+		const merge = typeof tcMergeOf === 'function' ? tcMergeOf(task) : null
+		if (merge !== null && typeof merge.at === 'string' && merge.at !== '') return merge.at
+		const events = Array.isArray(task.events) ? task.events : []
+		for (let index = events.length - 1; index >= 0; index -= 1) {
+			const entry = events[index]
+			if (isRecord(entry) && entry.to === 'done' && typeof entry.at === 'string' && entry.at !== '') return entry.at
+		}
+		return textOf(task.updatedAt)
+	}
+
+	function HistoryView(props) {
+		const t = props.t
+		const store = props.store
+		const now = props.now
+		const project = textOf(props.project)
+		// The panel's live session summaries, indexed once per render. The history
+		// page defers summaries, so this is the ONLY source for a row's live status
+		// and card counts; a row the panel does not know stays '—', never a guess.
+		const liveById = new Map()
+		const liveRows = Array.isArray(props.liveSessions) ? props.liveSessions : []
+		for (const row of liveRows) {
+			if (isRecord(row) && typeof row.sessionId === 'string' && row.sessionId !== '') liveById.set(row.sessionId, row)
+		}
+		const [, setTick] = React.useState(0)
+		function bump() {
+			setTick(function (value) { return value + 1 })
+		}
+		const [tab, setTabState] = React.useState(historyUi.tab)
+		const [openFailed, setOpenFailed] = React.useState(false)
+		function setTab(next) {
+			if (TAB_KEYS.indexOf(next) < 0 || next === historyUi.tab) return
+			historyUi.tab = next
+			// 'load more' is a per-tab failure; a tab switch starts the other tab's
+			// own state cleanly instead of carrying the previous banner over. The
+			// 'no workspace service' note belongs to a session click, not a tab.
+			historyUi[next].failedMore = false
+			setOpenFailed(false)
+			setTabState(next)
+		}
+		const state = historyUi[tab]
+
+		function applyPage(key, page, reset, token) {
+			const target = historyUi[key]
+			if (target.token !== token) return
+			target.loading = false
+			if (page === null) {
+				// Page 1 failing is a whole-tab error; a later page failing keeps the
+				// rows the human already has and reports the failure under them.
+				if (reset === true) {
+					target.error = true
+					target.loaded = false
+				} else {
+					target.failedMore = true
+				}
+				bump()
+				return
+			}
+			const seen = new Map()
+			if (reset !== true) {
+				for (const row of target.items) seen.set(row.id, true)
+			}
+			const incoming = page.items.filter(function (row) { return seen.has(row.id) !== true })
+			target.items = reset === true ? incoming : target.items.concat(incoming)
+			target.next = page.next
+			target.total = page.total
+			target.loaded = true
+			target.error = false
+			target.failedMore = false
+			bump()
+		}
+
+		/** One request for one tab: page 1 when reset, the tab's own cursor otherwise. */
+		function request(key, reset) {
+			const target = historyUi[key]
+			if (target.loading === true) return
+			const cursor = reset === true ? null : target.next
+			const token = target.token + 1
+			target.token = token
+			target.loading = true
+			target.error = false
+			target.failedMore = false
+			bump()
+			let flight = null
+			try {
+				if (key === 'archived') {
+					flight = store !== null && store !== undefined && typeof store.listTasks === 'function' ? store.listTasks({ archived: true, limit: PAGE_LIMIT, cursor: cursor }) : null
+				} else {
+					flight = typeof loadSessions === 'function' ? loadSessions({ project: project, cursor: cursor, limit: PAGE_LIMIT }) : null
+				}
+			} catch (error) {
+				flight = null
+			}
+			const settle = function (payload) {
+				if (target.token !== token) return
+				applyPage(key, key === 'archived' ? archivedPage(payload) : sessionPage(payload), reset, token)
+			}
+			if (flight === null || flight === undefined) {
+				settle(null)
+				return
+			}
+			void Promise.resolve(flight).then(settle, function () { settle(null) })
+		}
+
+		// The ONLY automatic read: the drawer mounted (or the human switched to a tab
+		// it has not loaded). No interval, no poll — the history page is a snapshot
+		// the human asked for, and a re-render must never fire another request.
+		React.useEffect(function () {
+			const target = historyUi[historyUi.tab]
+			if (target.loaded === true || target.loading === true || target.error === true) return
+			request(historyUi.tab, true)
+		}, [tab])
+
+		const loading = state.loading
+		const next = state.next
+		function retry() {
+			request(tab, true)
+		}
+		function loadMore() {
+			if (next === null || loading === true) return
+			request(tab, false)
+		}
+
+		function sessionStatusOf(row, live) {
+			if (row.archived === true) return { text: t('historySessionArchived'), tone: 'waiting' }
+			if (live !== undefined && live.status === 'live') return { text: t('sessionsStatusLive'), tone: 'ready' }
+			if (live !== undefined && live.status === 'stale') return { text: t('sessionsStatusStale'), tone: 'waiting' }
+			if (live !== undefined && live.status === 'unknown') return { text: t('sessionsStatusUnknown'), tone: 'waiting' }
+			return { text: '—', tone: null }
+		}
+
+		function sessionRow(row) {
+			const live = liveById.get(row.id)
+			const status = sessionStatusOf(row, live)
+			const cards = isRecord(live) && isRecord(live.cards) ? live.cards : null
+			const owned = cards !== null && Number.isFinite(cards.owned) ? cards.owned : null
+			const activeCards = cards !== null && Number.isFinite(cards.active) ? cards.active : null
+			return h(
+				'button',
+				{
+					key: 'history-session-' + row.id,
+					type: 'button',
+					className: 'gbt-donerow gbt-historyrow',
+					'data-history-tab': 'sessions',
+					'data-history-session': row.id,
+					'data-history-session-archived': row.archived === true ? 'true' : 'false',
+					title: row.id,
+					onClick: function () {
+						if (typeof props.onOpenSession !== 'function') return
+						// The panel answers false when this shell has no workspace service;
+						// the drawer then says so instead of looking like a dead button. A
+						// true answer means the panel already left this drawer.
+						if (props.onOpenSession(row.id) === false) setOpenFailed(true)
+					},
+				},
+				h('span', { className: 'gbt-hcell gbt-mono' }, row.id),
+				status.tone === null
+					? h('span', { className: 'gbt-hnum' }, status.text)
+					: h('span', { className: 'gbt-chip', 'data-tone': status.tone, 'data-history-status': status.tone }, status.text),
+				h('span', { className: 'gbt-hnum' }, row.lastSeenAt === null ? '—' : tcAgo(row.lastSeenAt, now)),
+				h('span', { className: 'gbt-hnum' }, owned === null ? '—' : String(owned) + ' / ' + String(activeCards === null ? 0 : activeCards)),
+			)
+		}
+
+		function archivedRow(task) {
+			const merge = typeof tcMergeOf === 'function' ? tcMergeOf(task) : null
+			const status = textOf(task.status)
+			const statusKey = status === null ? null : STATUS_KEYS[status]
+			const doneAt = doneAtOf(task)
+			return h(
+				'button',
+				{
+					key: 'history-archived-' + task.id,
+					type: 'button',
+					className: 'gbt-donerow gbt-historyrow',
+					'data-history-tab': 'archived',
+					'data-history-archived-card': task.id,
+					title: task.id + ' · ' + (typeof task.title === 'string' ? task.title : ''),
+					onClick: function () {
+						if (typeof props.onOpenTask === 'function') props.onOpenTask(task.id)
+					},
+				},
+				h('span', { className: 'gbt-id' }, task.id),
+				h('span', { className: 'gbt-hcell' }, typeof task.title === 'string' && task.title !== '' ? task.title : '—'),
+				h('span', { className: 'gbt-chip', 'data-tone': status === 'done' ? 'ready' : 'waiting' }, statusKey === null ? '—' : t(statusKey)),
+				h('span', { className: 'gbt-hnum' }, doneAt === null ? '—' : String(doneAt).slice(0, 10)),
+				merge === null
+					? h('span', { className: 'gbt-hnum' }, '—')
+					: h('span', { className: 'gbt-chip', 'data-tone': tcMergeTone(merge.status), 'data-history-merge': String(merge.status) }, tcMergeLabel(merge.status, t)),
+			)
+		}
+
+		const columnsOf = {
+			sessions: [t('historyColSession'), t('historyColStatus'), t('historyColLastActive'), t('historyColCards')],
+			archived: [t('historyColCard'), t('historyColTitle'), t('historyColStatus'), t('historyColDoneAt'), t('historyColMerge')],
+		}
+
+		function listBody() {
+			const rows = tab === 'sessions' ? state.items.map(sessionRow) : state.items.map(archivedRow)
+			if (state.error === true && state.items.length === 0) {
+				return h(
+					'div',
+					{ className: 'gbt-donelist', 'data-history-error': tab },
+					h('div', { className: 'gbt-banner' }, t('historyLoadError')),
+					h('div', null, h('button', { type: 'button', className: 'gbt-btn', 'data-action': 'history-retry', onClick: retry }, t('historyRetry'))),
+				)
+			}
+			if (loading === true && state.items.length === 0) {
+				return h(
+					'div',
+					{ className: 'gbt-donelist', 'data-history-loading': tab },
+					Array.from({ length: 6 }).map(function (value, index) {
+						return h('div', { key: 'history-skel-' + String(index), className: 'gbt-skel' })
+					}),
+				)
+			}
+			if (state.items.length === 0) {
+				return h('div', { className: 'gbt-donelist' }, h('div', { className: 'gbt-empty', 'data-history-empty': tab }, tab === 'sessions' ? t('historySessionsEmpty') : t('historyArchivedEmpty')))
+			}
+			return h(
+				'div',
+				{ className: 'gbt-donelist', style: { overflow: 'auto', flex: '1', minHeight: 0 } },
+				h(
+					'div',
+					{ className: 'gbt-historyhead', 'data-history-tab': tab },
+					columnsOf[tab].map(function (label, index) {
+						return h('span', { key: 'history-col-' + String(index) }, label)
+					}),
+				),
+				rows,
+				state.failedMore === true ? h('div', { className: 'gbt-banner', 'data-history-more-error': tab }, t('historyLoadError')) : null,
+				next === null
+					? null
+					: h(
+						'div',
+						{ className: 'gbt-historyfoot' },
+						h('button', { type: 'button', className: 'gbt-btn', 'data-action': 'history-more', 'data-history-more': tab, disabled: loading, onClick: loadMore }, loading ? t('historyLoading') : t('historyLoadMore')),
+					),
+			)
+		}
+
+		const tabs = TAB_KEYS.map(function (key) {
+			return h(
+				'button',
+				{
+					key: 'history-tab-' + key,
+					type: 'button',
+					role: 'tab',
+					className: 'gbt-seg',
+					'data-history-tab': key,
+					'aria-selected': key === tab ? 'true' : 'false',
+					onClick: function () { setTab(key) },
+				},
+				key === 'sessions' ? t('historyTabSessions') : t('historyTabArchived'),
+			)
+		})
+
+		return h(
+			'div',
+			{ className: 'gbt-detailoverlay', 'data-history-overlay': 'true', 'data-history-tab': tab },
+			h('div', { className: 'gbt-detailmask', onClick: props.onClose }),
+			h(
+				'div',
+				{ className: 'gbt-detailpanel', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('historyTitle'), 'data-history-panel': tab },
+				h(
+					'div',
+					{ className: 'gbt-drawerhead' },
+					h('strong', null, t('historyTitle')),
+					h('span', { className: 'gbt-muted', 'data-history-count': 'true', style: { flex: '1', minWidth: '0' } }, ' · ' + t('historyLoaded').replace('{n}', String(state.items.length)) + (state.total === null ? '' : ' / ' + String(state.total))),
+					h('button', { type: 'button', className: 'gbt-iconbtn', 'data-action': 'history-close', 'aria-label': t('close'), onClick: props.onClose }, '×'),
+				),
+				h(
+					'div',
+					{ className: 'gbt-drawerbody', style: { display: 'flex', flexDirection: 'column' } },
+					h('div', { className: 'gbt-segmented gbt-historytabs', role: 'tablist', 'data-history-tabs': 'true', 'aria-label': t('historyTitle') }, tabs),
+					openFailed === true ? h('div', { className: 'gbt-banner', 'data-history-session-failed': 'true' }, t('historySessionOpenFailed')) : null,
+					listBody(),
+				),
+			),
+		)
+	}
+
+	return { HistoryView: HistoryView, historyReset: historyReset }
+}
+
+module.exports = { createHistoryView }
+
+				})(module, module.exports)
+				return module.exports
+			})()
+			const historyViews = historyViewModule.createHistoryView({
+				React: React,
+				h: h,
+				loadSessions: tcHistorySessionsPage,
+				tcAgo: tcAgo,
+				tcMergeOf: tcMergeOf,
+				tcMergeLabel: tcMergeLabel,
+				tcMergeTone: tcMergeTone,
+			})
+			const HistoryView = historyViews.HistoryView
+			const historyReset = historyViews.historyReset
 			const DecisionModal = (function () {
 				const module = { exports: {} }
 				;(function (module, exports) {
@@ -13554,6 +14124,11 @@ function createTaskCenter(deps) {
 	const RolesView = deps.RolesView
 	const DetailView = deps.DetailView
 	const DoneAllDrawer = deps.DoneAllDrawer
+	// T-243: the read-only history drawer (sessions + archived cards). It owns its
+	// own cursors and never polls; the panel opens it from the status page.
+	const HistoryView = deps.HistoryView
+	const historyReset = deps.historyReset
+	const openSessionConversation = deps.openSessionConversation
 	const TaskForm = deps.TaskForm
 	// T-205: the settings entry opens a PAGE, not a modal. SettingsPage is the same
 	// component the plugin bundle card mounts; engineScopeOf reads the config scope
@@ -13634,6 +14209,10 @@ function createTaskCenter(deps) {
 		const [editing, setEditing] = React.useState(null)
 		const [doneAllOpen, setDoneAllOpenState] = React.useState(panelState.doneAllOpen)
 		const [doneAllArchived, setDoneAllArchivedState] = React.useState(panelState.doneAllArchived)
+		// T-243: the history drawer is a transient read surface — it is deliberately
+		// NOT persisted in panelState, so a reload never reopens a page the human
+		// closed. It starts closed and every open resets its cursors.
+		const [historyOpen, setHistoryOpen] = React.useState(false)
 		function setDoneAllArchived(next) {
 			panelState.doneAllArchived = next
 			setDoneAllArchivedState(next)
@@ -14444,6 +15023,12 @@ function createTaskCenter(deps) {
 					setDoneAllArchived(true)
 					setDoneAllOpen(true)
 				},
+				// T-243: the history entry opens the read-only drawer over this page;
+				// closing it returns to the SAME status page (no view/board change).
+				onOpenHistory: function () {
+					historyReset()
+					setHistoryOpen(true)
+				},
 			})
 			: view === 'roles'
 				? h(RolesView, { snapshot: snapshot, t: t, store: store })
@@ -14558,6 +15143,32 @@ function createTaskCenter(deps) {
 			onClose: closeDetail,
 			onEdit: startEdit,
 				}),
+			// T-243: the history drawer is a READ surface layered over the panel: both
+			// tabs page by cursor and it never polls, so opening it changes neither the
+			// board nor the active-session list behind it.
+			historyOpen
+				? h(HistoryView, {
+					t: t,
+					store: store,
+					now: now,
+					project: typeof snapshot.project === 'string' ? snapshot.project : null,
+					// The panel's own live session summaries: the history page defers
+					// summaries, so this is where a row's live status/card counts come from.
+					liveSessions: scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries : [],
+					onClose: function () { setHistoryOpen(false) },
+					onOpenSession: function (sessionId) {
+						const opened = typeof openSessionConversation === 'function' ? openSessionConversation(sessionId) === true : false
+						// A shell without the workspace service keeps the drawer open and says
+						// so; a real switch closes it, leaving the human on that conversation.
+						if (opened === true) setHistoryOpen(false)
+						return opened
+					},
+					onOpenTask: function (id) {
+						setHistoryOpen(false)
+						openTask(id)
+					},
+				})
+				: null,
 			doneAllOpen
 				? h(DoneAllDrawer, {
 				t: t,
@@ -14622,6 +15233,9 @@ module.exports = { createTaskCenter }
 					RolesView: RolesView,
 					DetailView: DetailView,
 					DoneAllDrawer: DoneAllDrawer,
+					HistoryView: HistoryView,
+					historyReset: historyReset,
+					openSessionConversation: tcOpenSessionConversation,
 					TaskForm: TaskForm,
 					SettingsPage: SettingsPage,
 					engineScopeOf: function () {

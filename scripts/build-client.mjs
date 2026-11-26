@@ -414,6 +414,30 @@ const glyphWrapper =
   '\t\t\t\tconst factory = module.exports.createGlyph\n' +
   '\t\t\t\treturn factory({ h: h })\n' +
   '\t\t\t})()\n'
+// T-243: the history drawer is its own module so it can be unit-tested without
+// the panel. Its ONE Host read (the paged /meta history scope) is the
+// tcHistorySessionsPage helper the head part defines, so a view module never
+// builds a route by itself.
+const historyView = read('views/history-view.cjs')
+const historyViewWrapper =
+  '\t\t\tconst historyViewModule = (function () {\n' +
+  '\t\t\t\tconst module = { exports: {} }\n' +
+  '\t\t\t\t;(function (module, exports) {\n' +
+  historyView +
+  '\n\t\t\t\t})(module, module.exports)\n' +
+  '\t\t\t\treturn module.exports\n' +
+  '\t\t\t})()\n' +
+  '\t\t\tconst historyViews = historyViewModule.createHistoryView({\n' +
+  '\t\t\t\tReact: React,\n' +
+  '\t\t\t\th: h,\n' +
+  '\t\t\t\tloadSessions: tcHistorySessionsPage,\n' +
+  '\t\t\t\ttcAgo: tcAgo,\n' +
+  '\t\t\t\ttcMergeOf: tcMergeOf,\n' +
+  '\t\t\t\ttcMergeLabel: tcMergeLabel,\n' +
+  '\t\t\t\ttcMergeTone: tcMergeTone,\n' +
+  '\t\t\t})\n' +
+  '\t\t\tconst HistoryView = historyViews.HistoryView\n' +
+  '\t\t\tconst historyReset = historyViews.historyReset\n'
 const taskCenter = read('views/task-center.cjs')
 const taskCenterWrapper =
   '\t\t\tconst TaskCenter = (function () {\n' +
@@ -432,6 +456,11 @@ const taskCenterWrapper =
   '\t\t\t\t\tRolesView: RolesView,\n' +
   '\t\t\t\t\tDetailView: DetailView,\n' +
   '\t\t\t\t\tDoneAllDrawer: DoneAllDrawer,\n' +
+  // T-243: the status page's history entry mounts this drawer; the panel also
+  // gets the cursor reset and the one Host call a session row makes.
+  '\t\t\t\t\tHistoryView: HistoryView,\n' +
+  '\t\t\t\t\thistoryReset: historyReset,\n' +
+  '\t\t\t\t\topenSessionConversation: tcOpenSessionConversation,\n' +
   '\t\t\t\t\tTaskForm: TaskForm,\n' +
   '\t\t\t\t\tSettingsPage: SettingsPage,\n' +
   // T-205: the engine-path section writes the bundle's config scope. apply()
@@ -482,7 +511,7 @@ const bundle =
     if (name === '32-views-roles.part') return read(name).replace(/\t+\/\* ROLE_CREATE_FORM_MODULE \*\//, roleCreateFormWrapper).replace(/\t+\/\* ROLES_EDITOR_MODULE \*\//, rolesEditorWrapper).replace(/\t+\/\* ROLES_VIEW_MODULE \*\//, rolesViewWrapper).replace(/\t+\/\* STATUS_VIEW_MODULE \*\//, statusViewWrapper)
     if (name === '34-views-detail.part') return read(name).replace(/\t+\/\* DETAIL_VIEW_MODULE \*\//, detailViewWrapper)
     if (name === '35-views-forms.part') return read(name).replace(/\t+\/\* TASK_FORM_MODULE \*\//, taskFormWrapper).replace(/\t+\/\* SETTINGS_FORM_MODULE \*\//, settingsFormWrapper).replace(/\t+\/\* SETTINGS_PAGE_MODULE \*\//, settingsPageWrapper).replace(/\t+\/\* PROJECT_FORM_MODULE \*\//, projectFormWrapper)
-    if (name === '36-views-shell.part') return read(name).replace(/\t+\/\* GLYPH_MODULE \*\//, glyphWrapper).replace(/\t+\/\* TASK_CENTER_MODULE \*\//, decisionModalWrapper + taskCenterWrapper).replace(/\t+\/\* DECISION_OVERLAY_MODULE \*\//, decisionOverlayWrapper)
+    if (name === '36-views-shell.part') return read(name).replace(/\t+\/\* GLYPH_MODULE \*\//, glyphWrapper).replace(/\t+\/\* TASK_CENTER_MODULE \*\//, historyViewWrapper + decisionModalWrapper + taskCenterWrapper).replace(/\t+\/\* DECISION_OVERLAY_MODULE \*\//, decisionOverlayWrapper)
     return read(name)
   }).join('').replace(/\t+\/\* DONE_ALL_MODULE \*\//, doneAllWrapper).replace(/\t+\/\* QUEUE_VIEWS_MODULE \*\//, queueWrapper).replace(/\t+\/\* AGENT_ROW_MODULE \*\//, agentRowWrapper).replace(/\t+\/\* WORKERS_VIEW_MODULE \*\//, workersWrapper) +
   read('40-tail.part')
