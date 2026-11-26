@@ -11,7 +11,7 @@ function h(type, props, ...children) {
   return { type, props: nextProps }
 }
 const StatusView = createStatusView({
-  React: { useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} },
+  React: { useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {}, useRef: (initial) => ({ current: initial }) },
   h: h,
   statusUiState: { showAll: false, session: null, copied: null },
   worktreeCleanupUi: { probe: null, probeState: 'idle', probedSignature: null, preflight: null, pending: false, executing: false, result: null, forceConfirm: null, selected: {} },
@@ -237,6 +237,7 @@ console.log('PASS  T-236 an unprobed worktree row shows the domain probe status,
       const cleanup = fn()
       if (typeof cleanup === 'function') cleanups.push(cleanup)
     },
+    useRef: (initial) => ({ current: initial }),
   }
   const EffectStatusView = createStatusView({
     React: effectReact,
@@ -334,4 +335,223 @@ console.log('PASS  StatusView renders the root Agent and live members from snaps
   assert.ok(archiveText.includes('"data-action":"archive-open"'), 'the card archive keeps its own entry')
   assert.ok(archiveText.includes('"data-action":"history-open"'), 'and the history entry is offered beside it')
   console.log('PASS  T-243 the status page offers the history entry only when history exists')
+}
+
+// ── T-249: a successful cleanup re-probes the surviving rows by itself ──────
+// The cleanup kills the candidate set the card was showing, so every surviving
+// row used to fall back to 请先预检 and the user had to press 预检 again. The page
+// now re-runs the read-only dry run ONCE for the rows that survived, keeps the
+// cleanup result on screen, and never lets two preflights overlap.
+function cleanupDeferred() {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise: promise, resolve: resolve }
+}
+function cleanupRig() {
+  const cleanupUi = { probe: null, probeState: 'idle', probedSignature: null, preflight: null, pending: false, executing: false, result: null, forceConfirm: null, selected: {} }
+  // One ref object for this mounted instance, exactly like React hands the view.
+  const alive = { current: true }
+  const sends = []
+  const setters = []
+  const cleanups = []
+  const react = {
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, (next) => { setters.push(next) }],
+    useEffect: (fn) => {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
+    useRef: () => alive,
+  }
+  const store = {
+    listTasks: async () => ({ ok: true, tasks: [] }),
+    loadWorktrees: async () => ({ ok: true }),
+    refreshWorktrees: async () => ({ ok: true }),
+    startActivityPolling: () => {},
+    stopActivityPolling: () => {},
+    send: (action, body, options) => {
+      const answer = cleanupDeferred()
+      sends.push({ action: action, body: body, quiet: options !== undefined && options !== null && options.quiet === true, settle: answer.resolve })
+      return answer.promise
+    },
+  }
+  const view = createStatusView({
+    React: react,
+    h: h,
+    statusUiState: { showAll: false, session: null, copied: null },
+    worktreeCleanupUi: cleanupUi,
+    actorDisplay: (value) => value,
+    mergeActorOf: () => null,
+    roleKindLabel: (kind) => kind,
+    testSummaryText: () => '',
+    tcAgentTreeOf: tcAgentTreeOf,
+    tcAgentStatusKey: tcAgentStatusKey,
+    tcAgo: () => 'now',
+    tcMergeOf: () => null,
+    tcSessionIdInfo: () => ({ id: 'session-1', source: 'host' }),
+    tcStageQueued: () => false,
+    copyToClipboard: async () => true,
+  })
+  return {
+    ui: cleanupUi,
+    sends: sends,
+    render: (snap) => view({ t: (key) => key, snapshot: snap, now: 1000, store: store }),
+    // wtBump is the only setter called with an updater function, so counting
+    // those counts re-render requests without guessing which slot fired.
+    renders: () => setters.filter((next) => typeof next === 'function').length,
+    unmount: () => { cleanups.forEach((cleanup) => cleanup()) },
+  }
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+function nodeByAction(tree, action) {
+  let found = null
+  walk(tree, (node) => { if (found === null && node.props && node.props['data-action'] === action) found = node })
+  return found
+}
+function nodesByAttribute(tree, name) {
+  const found = []
+  walk(tree, (node) => { if (node.props && node.props[name] !== undefined) found.push(node) })
+  return found
+}
+const cleanupRow = (id) => ({ path: '/repo/.worktrees/' + id, type: 'task', taskId: id, branch: 'task/' + id, head: 'abc1234', active: false, target: 'main', probed: true, dirty: false, merged: true, safe: true, reason: 'safe', probedAt: '2024-01-01T00:00:00.000Z' })
+const cleanupSnapshot = (rows) => Object.assign({}, snapshot, {
+  worktrees: {
+    available: true,
+    error: null,
+    total: rows.length + 1,
+    active: 1,
+    counts: { main: 1, task: rows.length },
+    probe: { status: 'ready', receivedAt: 123, error: null },
+    worktrees: [{ path: '/repo', type: 'main', active: true, probed: true, dirty: false, merged: true, safe: false, reason: 'active', probedAt: null }].concat(rows),
+  },
+})
+const preflightAnswerOf = (paths) => ({ ok: true, payload: { ok: true, dryRun: true, candidates: paths.map((path) => ({ path: path, why: 'safe', wouldRemove: true })), kept: [], removed: [], failed: [] } })
+
+// A cleanup that leaves a row behind re-probes it, once, and keeps the result.
+{
+  const rig = cleanupRig()
+  const rows = [cleanupRow('T-1'), cleanupRow('T-2')]
+  const both = cleanupSnapshot(rows)
+  let tree = rig.render(both)
+  assert.equal(rig.ui.preflight, null, 'the card starts without a preflight')
+  nodeByAction(tree, 'worktree-preflight').props.onClick()
+  assert.equal(rig.sends.length, 1, 'the manual preflight posts one dry run')
+  assert.deepEqual(rig.sends[0].body, { dryRun: true }, 'the preflight body is a dry run')
+  assert.equal(rig.sends[0].quiet, true, 'the preflight stays out of the action banner')
+  rig.sends[0].settle(preflightAnswerOf(['/repo/.worktrees/T-1', '/repo/.worktrees/T-2']))
+  await settle()
+  tree = rig.render(both)
+  assert.equal(rig.ui.pending, false, 'the preflight answer ends the pending state')
+  assert.deepEqual(rig.ui.selected, { '/repo/.worktrees/T-1': true, '/repo/.worktrees/T-2': true }, 'the removable rows are preselected')
+  const rowCleanup = nodeByAction(tree, 'worktree-cleanup')
+  assert.ok(rowCleanup !== null && rowCleanup.props.disabled !== true, 'a safe row offers its cleanup action')
+  rowCleanup.props.onClick()
+  assert.equal(rig.sends.length, 2, 'the row cleanup posts one real cleanup')
+  assert.deepEqual(rig.sends[1].body, { dryRun: false, paths: ['/repo/.worktrees/T-1'] }, 'it removes exactly the clicked row')
+  const cleanupResult = { ok: true, dryRun: false, candidates: [], removed: [{ path: '/repo/.worktrees/T-1', branch: 'task/T-1', taskId: 'T-1', branchDeleted: true, force: false }], kept: [], failed: [] }
+  rig.sends[1].settle({ ok: true, payload: cleanupResult })
+  await settle()
+  assert.equal(rig.sends.length, 3, 'the surviving row is re-probed automatically: ' + JSON.stringify(rig.sends.map((entry) => entry.body)))
+  assert.deepEqual(rig.sends[2].body, { dryRun: true }, 'the automatic probe is the same read-only dry run')
+  assert.equal(rig.sends[2].quiet, true, 'the automatic probe stays out of the action banner')
+  assert.deepEqual(rig.ui.result, cleanupResult, 'the cleanup result survives the automatic probe')
+  assert.equal(rig.ui.pending, true, 'the card is preflighting while the automatic probe runs')
+  tree = rig.render(both)
+  const busyPreflight = nodeByAction(tree, 'worktree-preflight')
+  assert.equal(busyPreflight.props.disabled, true, 'the preflight button is busy during the automatic probe')
+  assert.ok(String(busyPreflight.props.children).includes('statusWtPreflighting'), 'the button says it is checking')
+  assert.equal(nodeByAction(tree, 'worktree-cleanup-safe').props.disabled, true, 'nothing can be deleted while the re-probe is in flight')
+  assert.equal(nodeByAction(tree, 'worktree-cleanup'), null, 'no row action survives the dead candidate set while the re-probe runs')
+  busyPreflight.props.onClick()
+  assert.equal(rig.sends.length, 3, 'a manual preflight never doubles the automatic one')
+  rig.sends[2].settle(preflightAnswerOf(['/repo/.worktrees/T-2']))
+  await settle()
+  assert.equal(rig.ui.pending, false, 'the automatic answer ends the pending state')
+  assert.deepEqual(rig.ui.result, cleanupResult, 'the cleanup result is still on screen after the automatic answer')
+  assert.equal(rig.ui.preflight.candidates.length, 1, 'the automatic answer replaces the dead candidate set')
+  assert.equal(rig.ui.preflight.candidates[0].path, '/repo/.worktrees/T-2', 'it describes only the surviving row')
+  assert.deepEqual(rig.ui.selected, { '/repo/.worktrees/T-2': true }, 'the surviving row is selected again')
+  tree = rig.render(cleanupSnapshot([cleanupRow('T-2')]))
+  const survivors = nodesByAttribute(tree, 'data-worktree-stale')
+  assert.equal(survivors.length, 1, 'the removed row is gone from the card')
+  assert.equal(survivors[0].props['data-worktree-stale'], 'T-2')
+  assert.ok(JSON.stringify(tree).includes('"data-action":"worktree-cleanup"'), 'the surviving row can be cleaned without pressing 预检 again')
+  console.log('PASS  T-249 a successful cleanup re-probes the surviving rows and keeps its result')
+}
+
+// Nothing survived the cleanup: no stale row is left, so no re-probe is sent.
+{
+  const rig = cleanupRig()
+  const rows = [cleanupRow('T-1'), cleanupRow('T-2')]
+  const both = cleanupSnapshot(rows)
+  let tree = rig.render(both)
+  nodeByAction(tree, 'worktree-preflight').props.onClick()
+  rig.sends[0].settle(preflightAnswerOf(['/repo/.worktrees/T-1', '/repo/.worktrees/T-2']))
+  await settle()
+  tree = rig.render(both)
+  nodeByAction(tree, 'worktree-cleanup-safe').props.onClick()
+  assert.deepEqual(rig.sends[1].body, { dryRun: false, paths: ['/repo/.worktrees/T-1', '/repo/.worktrees/T-2'] }, 'the bulk cleanup removes both selected rows')
+  rig.sends[1].settle({ ok: true, payload: { ok: true, dryRun: false, candidates: [], removed: [{ path: '/repo/.worktrees/T-1' }, { path: '/repo/.worktrees/T-2' }], kept: [], failed: [] } })
+  await settle()
+  assert.equal(rig.sends.length, 2, 'nothing survived, so nothing is re-probed: ' + JSON.stringify(rig.sends.map((entry) => entry.body)))
+  assert.equal(rig.ui.pending, false, 'an empty stale list leaves no request in flight')
+  assert.equal(rig.ui.preflight, null, 'the dead candidate set is gone')
+  assert.equal(rig.ui.result.ok, true, 'the bulk cleanup result is on screen')
+  assert.equal(rig.ui.result.removed.length, 2, 'it reports both removed rows')
+  tree = rig.render(cleanupSnapshot([]))
+  assert.ok(JSON.stringify(tree).includes('statusWtNoStale'), 'the card says no stale worktree is left')
+  console.log('PASS  T-249 a cleanup that empties the stale list does not request another preflight')
+}
+
+// A failed automatic probe keeps the cleanup result and leaves a manual retry.
+{
+  const rig = cleanupRig()
+  const rows = [cleanupRow('T-1'), cleanupRow('T-2')]
+  const both = cleanupSnapshot(rows)
+  let tree = rig.render(both)
+  nodeByAction(tree, 'worktree-preflight').props.onClick()
+  rig.sends[0].settle(preflightAnswerOf(['/repo/.worktrees/T-1', '/repo/.worktrees/T-2']))
+  await settle()
+  tree = rig.render(both)
+  nodeByAction(tree, 'worktree-cleanup').props.onClick()
+  const cleanupResult = { ok: true, dryRun: false, candidates: [], removed: [{ path: '/repo/.worktrees/T-1' }], kept: [], failed: [] }
+  rig.sends[1].settle({ ok: true, payload: cleanupResult })
+  await settle()
+  assert.equal(rig.sends.length, 3, 'the automatic probe follows the cleanup')
+  rig.sends[2].settle({ ok: false, payload: { ok: false, code: 'worktrees-probe-failed' } })
+  await settle()
+  assert.deepEqual(rig.ui.result, cleanupResult, 'a failed automatic probe never replaces the cleanup result')
+  assert.deepEqual(rig.ui.preflight, { ok: false, code: 'worktrees-probe-failed' }, 'the failure is recorded as the preflight outcome')
+  assert.equal(rig.ui.pending, false, 'a failed automatic probe leaves nothing in flight')
+  tree = rig.render(cleanupSnapshot([cleanupRow('T-2')]))
+  const failures = nodesByAttribute(tree, 'data-wt-preflight-error')
+  assert.equal(failures.length, 1, 'the card names the failed automatic probe')
+  assert.equal(failures[0].props['data-wt-preflight-error'], 'worktrees-probe-failed')
+  const retry = nodeByAction(tree, 'worktree-preflight')
+  assert.equal(retry.props.disabled, false, 'the manual preflight is the retry')
+  retry.props.onClick()
+  assert.equal(rig.sends.length, 4, 'the retry posts a fresh dry run')
+  assert.deepEqual(rig.sends[3].body, { dryRun: true })
+  rig.sends[3].settle(preflightAnswerOf(['/repo/.worktrees/T-2']))
+  await settle()
+  tree = rig.render(cleanupSnapshot([cleanupRow('T-2')]))
+  assert.ok(JSON.stringify(tree).includes('"data-action":"worktree-cleanup"'), 'the retried preflight restores the surviving row')
+  assert.equal(nodesByAttribute(tree, 'data-wt-preflight-error').length, 0, 'the retried preflight clears the failure')
+  assert.equal(rig.ui.result, null, 'a manual preflight is a new attempt and clears the old result')
+  console.log('PASS  T-249 a failed automatic probe keeps the cleanup result and the manual retry')
+}
+
+// An answer that lands after the page unmounted must not touch React state.
+{
+  const rig = cleanupRig()
+  const tree = rig.render(cleanupSnapshot([cleanupRow('T-1')]))
+  nodeByAction(tree, 'worktree-preflight').props.onClick()
+  const before = rig.renders()
+  assert.ok(before >= 1, 'the click asked the card to re-render')
+  rig.unmount()
+  rig.sends[0].settle(preflightAnswerOf(['/repo/.worktrees/T-1']))
+  await settle()
+  assert.equal(rig.renders(), before, 'an answer that lands after unmount never calls setState')
+  assert.equal(rig.ui.pending, false, 'the module state still records the answer for the next mount')
+  assert.equal(rig.ui.preflight.candidates.length, 1, 'the next mount renders the answer that arrived late')
+  console.log('PASS  T-249 an answer that lands after unmount never touches React state')
 }
