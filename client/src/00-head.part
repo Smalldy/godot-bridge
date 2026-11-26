@@ -68,6 +68,9 @@ window.__ModuleLoader__.load({
 const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 		const TC_TASK_URL = '/godot-bridge/task-center/task'
 		const TC_LIST_URL = '/godot-bridge/task-center/list'
+		// T-243: the deferred-metadata route the history drawer pages its session
+		// tab from (/meta?scope=history&includeArchived=true&limit=20&cursor=...).
+		const TC_META_URL = '/godot-bridge/task-center/meta'
 		const TC_ACTION_URL = '/godot-bridge/task-center/action'
 		const TC_PROJECT_KEY = 'godotBridge.taskCenter.project'
 		// T-96: the panel must tell the Host WHICH session it belongs to, otherwise
@@ -78,6 +81,62 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 		// an unmarked legacy value is migrated (cleared) instead of being honoured.
 		const TC_PROJECT_PREFIX = 'v2:'
 		const TC_PROJECT_MIGRATED_KEY = 'godotBridge.taskCenter.projectMigrated'
+
+		/**
+		 * T-243: ONE page of the project's SESSION history.
+		 *
+		 * /meta?scope=history is the Host's lightweight, cursor-paged session walk:
+		 * scope=history keeps the host-archived sessions (includeArchived=true), and
+		 * the answer DEFERS every other metadata block, which is what makes a long
+		 * history cheap to read. The caller's own cursor continues the SAME ordering;
+		 * with no cursor the Host answers the first page.
+		 *
+		 * `project` is the project the panel is SHOWING (the board's project), so the
+		 * history page can never describe a different project than the board next to
+		 * it. A shell without a project passes null and the Host resolves the session.
+		 *
+		 * Never throws: a transport failure resolves to an ok:false answer, which the
+		 * drawer renders as its own error state.
+		 */
+		async function tcHistorySessionsPage(options) {
+			const o = options === undefined || options === null ? {} : options
+			const params = ['scope=history', 'includeArchived=true']
+			const limit = Number.isFinite(o.limit) ? Math.max(1, Math.min(200, Math.floor(o.limit))) : 20
+			params.push('limit=' + String(limit))
+			if (typeof o.cursor === 'string' && o.cursor !== '') params.push('cursor=' + encodeURIComponent(o.cursor))
+			const project = typeof o.project === 'string' && o.project !== '' ? o.project : null
+			if (project !== null) params.push('project=' + encodeURIComponent(project))
+			const url = tcWithSession(TC_META_URL + '?' + params.join('&'))
+			try {
+				const response = await fetch(url, { headers: { accept: 'application/json' } })
+				const payload = await response.json()
+				return payload === null || payload === undefined ? { ok: false } : payload
+			} catch (error) {
+				return { ok: false, error: String((error && error.message) || error) }
+			}
+		}
+
+		/**
+		 * T-243: switch the main view to a session's conversation.
+		 *
+		 * The history drawer only KNOWS a session id; the Host owns what "opening" a
+		 * conversation means, through the same uiWorkspace service the agent tab
+		 * already uses (openSession). Returns false when this shell has no workspace
+		 * service, so the drawer can say "this shell cannot switch sessions" instead
+		 * of a silent dead click.
+		 */
+		function tcOpenSessionConversation(sessionId) {
+			if (typeof sessionId !== 'string' || sessionId === '') return false
+			try {
+				const context = typeof tcHostContext !== 'undefined' ? tcHostContext : null
+				const workspace = context !== null && context !== undefined && typeof context.get === 'function' ? context.get('uiWorkspace') : null
+				if (workspace === null || workspace === undefined || typeof workspace.openSession !== 'function') return false
+				workspace.openSession(sessionId)
+				return true
+			} catch (error) {
+				return false
+			}
+		}
 
 		const TC_DICT = {
 			zh: {
@@ -149,6 +208,29 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				archiveLine: '已归档 {n} 张·{range}',
 				archiveTitle: '已归档任务',
 				archiveOpen: '查看归档',
+				// T-243: the read-only history drawer (sessions + archived cards).
+				historyOpen: '查看历史',
+				historyTitle: '历史',
+				historyTabSessions: '会话',
+				historyTabArchived: '归档卡',
+				historyLoaded: '已加载 {n}',
+				historyLoadMore: '加载更多',
+				historyLoading: '读取中…',
+				historyRetry: '重试',
+				historyLoadError: '读取历史失败，请重试。',
+				historySessionsEmpty: '没有历史会话。',
+				historyArchivedEmpty: '归档里还没有卡片。',
+				historySessionArchived: '已归档',
+				historySessionOpenFailed: '当前环境无法切换到该会话。',
+				historyEntryLine: '历史会话 {n} 个',
+				historyColSession: '会话',
+				historyColCard: '卡片',
+				historyColTitle: '标题',
+				historyColStatus: '状态',
+				historyColLastActive: '最近活动',
+				historyColCards: '卡片',
+				historyColDoneAt: '完成于',
+				historyColMerge: '合并',
 				// T-132: investigation cards (kind: investigate) on the board/detail.
 				kindLabel: '类型',
 				kindDev: '开发',
@@ -1012,6 +1094,29 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				archiveLine: '{n} archived · {range}',
 				archiveTitle: 'Archived tasks',
 				archiveOpen: 'View archived',
+				// T-243: the read-only history drawer (sessions + archived cards).
+				historyOpen: 'View history',
+				historyTitle: 'History',
+				historyTabSessions: 'Sessions',
+				historyTabArchived: 'Archived cards',
+				historyLoaded: '{n} loaded',
+				historyLoadMore: 'Load more',
+				historyLoading: 'Loading…',
+				historyRetry: 'Retry',
+				historyLoadError: 'Could not read the history; try again.',
+				historySessionsEmpty: 'No historical sessions.',
+				historyArchivedEmpty: 'The archive has no cards yet.',
+				historySessionArchived: 'archived',
+				historySessionOpenFailed: 'This shell cannot switch to that session.',
+				historyEntryLine: '{n} sessions recorded',
+				historyColSession: 'Session',
+				historyColCard: 'Card',
+				historyColTitle: 'Title',
+				historyColStatus: 'Status',
+				historyColLastActive: 'Last active',
+				historyColCards: 'Cards',
+				historyColDoneAt: 'Done',
+				historyColMerge: 'Merge',
 				// T-132: investigation cards (kind: investigate) on the board/detail.
 				kindLabel: 'Kind',
 				kindDev: 'Dev',
@@ -1963,6 +2068,18 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 									'.gbt-drawerhead{display:flex;align-items:flex-start;gap:8px;padding:14px 14px 10px;border-bottom:0.5px solid var(--dsw-alias-border-l4)}',
 			'.gbt-drawertitle{margin:0;font-size:14px;font-weight:600;line-height:1.4;flex:1;word-break:break-word}',
 			'.gbt-drawerbody{overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px}',
+			// T-243: the read-only history drawer. The two tabs are a grid table each,
+			// so the ids, times and counts line up down a page instead of floating.
+			'.gbt-historytabs{flex:none;align-self:flex-start}',
+			'.gbt-historyhead{display:grid;gap:8px;align-items:center;padding:0 9px 2px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary)}',
+			// A grid row overrides the shared done-drawer flex row (same class, later in TC_CSS).
+			'.gbt-donerow.gbt-historyrow{display:grid;align-items:center;gap:8px;padding:6px 9px;text-align:left}',
+			'.gbt-historyrow[data-history-tab="sessions"],.gbt-historyhead[data-history-tab="sessions"]{grid-template-columns:minmax(0,1fr) 84px 72px 56px}',
+			'.gbt-historyrow[data-history-tab="archived"],.gbt-historyhead[data-history-tab="archived"]{grid-template-columns:62px minmax(0,1fr) 58px 76px 72px}',
+			'.gbt-hcell{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+			'.gbt-hnum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}',
+			'.gbt-historyrow .gbt-chip{justify-self:start}',
+			'.gbt-historyfoot{display:flex;justify-content:center;padding:4px 0 2px}',
 			'.gbt-actions{display:flex;gap:6px;flex-wrap:wrap}',
 			'.gbt-meta{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:11px;margin:0}',
 			'.gbt-meta dt{color:var(--dsw-alias-label-tertiary)}',

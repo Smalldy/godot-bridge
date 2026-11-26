@@ -660,3 +660,332 @@ console.log('PASS  no-project-bound has explicit copy in both locales')
   console.log('PASS  T-205 the settings page is reachable directly (and honestly unbound to a scope)')
 }
 
+// ── T-243: the history drawer (sessions + archived cards) ───────────────────
+// The status page's entry mounts a read-only drawer over the panel. It pages
+// BOTH history reads by cursor, never polls, and clicking a row opens a
+// conversation (sessions) or the task detail (archived cards).
+{
+  const { createHistoryView } = require('../../client/src/views/history-view.cjs')
+  const { tcAgo, tcMergeOf, tcMergeLabel, tcMergeTone } = require('../../client/src/selectors.cjs')
+
+  // A hook harness whose effects RUN (the shared panel harness keeps them inert).
+  // Without it the drawer's one first-page request would never be observable.
+  function createEffectHarness() {
+    const states = []
+    const harness = {
+      cursor: 0,
+      effects: [],
+      React: {
+        useState: function (initial) {
+          const index = harness.cursor++
+          if (index >= states.length) states.push(typeof initial === 'function' ? initial() : initial)
+          return [states[index], function (next) { states[index] = typeof next === 'function' ? next(states[index]) : next }]
+        },
+        useEffect: function (effect) { harness.effects.push(effect) },
+      },
+    }
+    return harness
+  }
+  function renderEffect(harness, Component, props) {
+    harness.cursor = 0
+    harness.effects = []
+    const tree = Component(props)
+    const pending = harness.effects.slice()
+    harness.effects = []
+    pending.forEach(function (effect) { effect() })
+    return tree
+  }
+  async function flush() {
+    await new Promise(function (resolve) { setTimeout(resolve, 0) })
+  }
+  function only(tree, predicate) {
+    const found = []
+    collect(tree, predicate, found)
+    return found
+  }
+  const byAction = (action) => (node) => node.props !== undefined && node.props['data-action'] === action
+  const nowMs = Date.parse('2026-11-26T12:00:00.000Z')
+  const pageOne = {
+    ok: true,
+    meta: {
+      scope: {
+        sessions: [
+          { sessionId: 'session-aaaa', lastSeenAt: '2026-11-26T00:00:00.000Z', firstSeenAt: '2026-11-01T00:00:00.000Z', archived: false },
+          { sessionId: 'session-bbbb', lastSeenAt: '2026-11-25T00:00:00.000Z', firstSeenAt: '2026-11-02T00:00:00.000Z', archived: true },
+        ],
+        nextCursor: 'cursor-1',
+        total: 42,
+        archivedTotal: 7,
+      },
+    },
+  }
+  const pageTwo = {
+    ok: true,
+    meta: {
+      scope: {
+        sessions: [{ sessionId: 'session-cccc', lastSeenAt: '2026-11-20T00:00:00.000Z', firstSeenAt: '2026-11-03T00:00:00.000Z', archived: false }],
+        nextCursor: null,
+        total: 42,
+        archivedTotal: 7,
+      },
+    },
+  }
+  const emptyPage = { ok: true, meta: { scope: { sessions: [], nextCursor: null, total: 0, archivedTotal: 0 } } }
+  function historyProps(overrides) {
+    return Object.assign(
+      {
+        t: (key) => key,
+        store: { listTasks: async () => ({ ok: true, tasks: [], nextCursor: null }) },
+        now: nowMs,
+        project: '/repo',
+        liveSessions: [{ sessionId: 'session-aaaa', status: 'live', cards: { owned: 3, active: 2 } }],
+        onClose: function () {},
+        onOpenSession: function () { return true },
+        onOpenTask: function () {},
+      },
+      overrides,
+    )
+  }
+
+  // ── the session tab: one page of /meta history, then an explicit cursor ──
+  {
+    const sessionCalls = []
+    const harness = createEffectHarness()
+    const history = createHistoryView({
+      React: harness.React,
+      h: h,
+      loadSessions: function (options) {
+        sessionCalls.push(options)
+        return Promise.resolve(sessionCalls.length === 1 ? pageOne : pageTwo)
+      },
+      tcAgo: tcAgo,
+      tcMergeOf: tcMergeOf,
+      tcMergeLabel: tcMergeLabel,
+      tcMergeTone: tcMergeTone,
+    })
+    const HistoryView = history.HistoryView
+    const archivedCalls = []
+    const store = { listTasks: function (query) { archivedCalls.push(query); return Promise.resolve({ ok: true, tasks: [], nextCursor: null }) } }
+    let tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    assert.equal(sessionCalls.length, 1, 'opening the drawer asks for exactly one session page')
+    assert.deepEqual(sessionCalls[0], { project: '/repo', cursor: null, limit: 20 }, 'page 1 is the history scope of the CURRENT project with no cursor')
+    assert.equal(archivedCalls.length, 0, 'the archived tab is not read until it is shown')
+    await flush()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    assert.equal(sessionCalls.length, 1, 'a re-render never repeats the first page')
+    let text = JSON.stringify(tree)
+    assert.ok(text.includes('"data-history-session":"session-aaaa"'), 'a session row is rendered')
+    assert.ok(text.includes('"data-history-session":"session-bbbb"'))
+    assert.ok(text.includes('"data-history-status":"ready"'), 'a live session carries the live chip (joined from the panel scope)')
+    assert.ok(text.includes('sessionsStatusLive'))
+    assert.ok(text.includes('historySessionArchived'), 'a host-archived session says so')
+    assert.ok(text.includes('3 / 2'), 'the card counts come from the live session summary')
+    assert.ok(text.includes(tcAgo('2026-11-26T00:00:00.000Z', nowMs)), 'the row shows its last activity as an age')
+    assert.ok(text.includes('historyLoaded'))
+
+    // Load more appends the next page instead of replacing the rows.
+    const more = only(tree, byAction('history-more'))
+    assert.equal(more.length, 1, 'a page with a next cursor offers load more')
+    more[0].props.onClick()
+    assert.equal(sessionCalls.length, 2, 'load more asks the Host once')
+    assert.equal(sessionCalls[1].cursor, 'cursor-1', 'load more continues THIS tab\'s own cursor')
+    await flush()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    assert.equal(only(tree, (node) => node.props !== undefined && node.props['data-history-session'] !== undefined).length, 3, 'the next page is appended to the rows already shown')
+    assert.equal(only(tree, byAction('history-more')).length, 0, 'the last page hides load more')
+    console.log('PASS  T-243 the session tab pages the history scope by its own cursor')
+
+    // ── the archived-card tab owns its own cursor and rows ──
+    const archivedTask = { id: 'T-77', title: 'old done card', status: 'done', updatedAt: '2026-10-01T00:00:00.000Z', merge: { status: 'merged', at: '2026-10-02T00:00:00.000Z' } }
+    store.listTasks = function (query) {
+      archivedCalls.push(query)
+      return Promise.resolve({ ok: true, tasks: [archivedTask], nextCursor: 'archived-cursor' })
+    }
+    const switched = only(tree, (node) => node.props !== undefined && node.props.role === 'tab' && node.props['data-history-tab'] === 'archived')
+    assert.equal(switched.length, 1, 'the drawer has an archived-card tab')
+    switched[0].props.onClick()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    assert.deepEqual(archivedCalls[0], { archived: true, limit: 20, cursor: null }, 'the archive tab reads /list?archived=1 with no cursor first')
+    await flush()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    text = JSON.stringify(tree)
+    assert.ok(text.includes('"data-history-archived-card":"T-77"'), 'an archived card renders as a row')
+    assert.ok(text.includes('mergeMerged'), 'its merge state is labelled')
+    assert.ok(text.includes('2026-10-02'), 'it shows when the card was finished')
+    assert.ok(text.includes('"data-action":"history-more"'), 'a page with a next cursor offers load more')
+    assert.equal(sessionCalls.length, 2, 'switching tabs never re-reads the session tab')
+
+    // A card row opens the task detail.
+    const openedTasks = []
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store, onOpenTask: function (id) { openedTasks.push(id) } }))
+    const cardRow = only(tree, (node) => node.props !== undefined && node.props['data-history-archived-card'] === 'T-77')[0]
+    cardRow.props.onClick()
+    assert.deepEqual(openedTasks, ['T-77'], 'clicking an archived card opens its detail')
+
+    // Back on the session tab the rows and cursor survive; a session row opens
+    // the conversation through the panel, and a shell that cannot switch says so.
+    const back = only(tree, (node) => node.props !== undefined && node.props.role === 'tab' && node.props['data-history-tab'] === 'sessions')[0]
+    back.props.onClick()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store }))
+    assert.equal(only(tree, (node) => node.props !== undefined && node.props['data-history-session'] !== undefined).length, 3, 'the session rows survive a tab round-trip')
+    assert.equal(sessionCalls.length, 2, 'and the session tab is not read again')
+    const openedSessions = []
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store, onOpenSession: function (id) { openedSessions.push(id); return true } }))
+    const sessionRow = only(tree, (node) => node.props !== undefined && node.props['data-history-session'] === 'session-cccc')[0]
+    sessionRow.props.onClick()
+    assert.deepEqual(openedSessions, ['session-cccc'], 'clicking a session row opens its conversation')
+    assert.ok(!JSON.stringify(tree).includes('"data-history-session-failed"'), 'a successful switch shows no failure note')
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store, onOpenSession: function () { return false } }))
+    only(tree, (node) => node.props !== undefined && node.props['data-history-session'] === 'session-cccc')[0].props.onClick()
+    tree = renderEffect(harness, HistoryView, historyProps({ store: store, onOpenSession: function () { return false } }))
+    assert.ok(JSON.stringify(tree).includes('"data-history-session-failed":"true"'), 'a shell without a workspace service says it cannot switch sessions')
+    console.log('PASS  T-243 the archived-card tab pages its own cursor and both row kinds open')
+  }
+
+  // ── empty and error states are per tab and retryable ──────────────────────
+  {
+    const emptyHarness = createEffectHarness()
+    const emptyView = createHistoryView({ React: emptyHarness.React, h: h, loadSessions: async () => emptyPage, tcAgo: tcAgo, tcMergeOf: tcMergeOf, tcMergeLabel: tcMergeLabel, tcMergeTone: tcMergeTone })
+    let tree = renderEffect(emptyHarness, emptyView.HistoryView, historyProps({}))
+    await flush()
+    tree = renderEffect(emptyHarness, emptyView.HistoryView, historyProps({}))
+    let text = JSON.stringify(tree)
+    assert.ok(text.includes('"data-history-empty":"sessions"'), 'an empty session history says so')
+    assert.ok(text.includes('historySessionsEmpty'))
+    only(tree, (node) => node.props !== undefined && node.props.role === 'tab' && node.props['data-history-tab'] === 'archived')[0].props.onClick()
+    tree = renderEffect(emptyHarness, emptyView.HistoryView, historyProps({}))
+    await flush()
+    tree = renderEffect(emptyHarness, emptyView.HistoryView, historyProps({}))
+    assert.ok(JSON.stringify(tree).includes('"data-history-empty":"archived"'), 'an empty archive says so on its own tab')
+    assert.ok(JSON.stringify(tree).includes('historyArchivedEmpty'))
+
+    const errorHarness = createEffectHarness()
+    let attempts = 0
+    const errorView = createHistoryView({
+      React: errorHarness.React,
+      h: h,
+      loadSessions: function () {
+        attempts += 1
+        return Promise.resolve(attempts === 1 ? { ok: false, code: 'failed' } : emptyPage)
+      },
+      tcAgo: tcAgo,
+      tcMergeOf: tcMergeOf,
+      tcMergeLabel: tcMergeLabel,
+      tcMergeTone: tcMergeTone,
+    })
+    tree = renderEffect(errorHarness, errorView.HistoryView, historyProps({}))
+    await flush()
+    tree = renderEffect(errorHarness, errorView.HistoryView, historyProps({}))
+    text = JSON.stringify(tree)
+    assert.ok(text.includes('"data-history-error":"sessions"'), 'a failed page shows the error state, not an empty list')
+    assert.ok(text.includes('historyLoadError'))
+    const retryButtons = only(tree, byAction('history-retry'))
+    assert.equal(retryButtons.length, 1, 'the error state offers a retry')
+    retryButtons[0].props.onClick()
+    await flush()
+    tree = renderEffect(errorHarness, errorView.HistoryView, historyProps({}))
+    assert.ok(JSON.stringify(tree).includes('"data-history-empty":"sessions"'), 'a retry that succeeds replaces the error with the real (empty) answer')
+    assert.equal(attempts, 2)
+    console.log('PASS  T-243 the history tabs carry their own empty and error states')
+  }
+
+  // ── the drawer never polls: no interval, and no request on a re-render ────
+  {
+    const intervals = []
+    const realSetInterval = globalThis.setInterval
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setInterval = function (callback, ms) { intervals.push(ms); return 1 }
+    try {
+      const harness = createEffectHarness()
+      const calls = []
+      const viewWithTimers = createHistoryView({
+        React: harness.React,
+        h: h,
+        loadSessions: function (options) { calls.push(options); return Promise.resolve(pageOne) },
+        tcAgo: tcAgo,
+        tcMergeOf: tcMergeOf,
+        tcMergeLabel: tcMergeLabel,
+        tcMergeTone: tcMergeTone,
+      })
+      let tree = renderEffect(harness, viewWithTimers.HistoryView, historyProps({}))
+      await flush()
+      tree = renderEffect(harness, viewWithTimers.HistoryView, historyProps({}))
+      only(tree, (node) => node.props !== undefined && node.props.role === 'tab' && node.props['data-history-tab'] === 'archived')[0].props.onClick()
+      tree = renderEffect(harness, viewWithTimers.HistoryView, historyProps({}))
+      await flush()
+      renderEffect(harness, viewWithTimers.HistoryView, historyProps({}))
+      assert.deepEqual(intervals, [], 'the history drawer never installs a polling interval')
+      assert.equal(calls.length, 1, 'and a re-render never asks the Host again')
+      assert.equal(globalThis.setTimeout, realSetTimeout, 'no timer was substituted to read a page')
+    } finally {
+      globalThis.setInterval = realSetInterval
+    }
+    console.log('PASS  T-243 the history drawer never polls; only opening and load more read')
+  }
+
+  // ── the panel mounts it from the status page and returns there ────────────
+  {
+    const harness = createHookHarness()
+    const historySpy = (props) => ({ type: 'history', props: props })
+    const statusSpy = (props) => ({ type: 'status', props: props })
+    const detailSpy = (props) => ({ type: 'detail', props: props })
+    const boardTasks = [{ id: 'T-77', title: 'archived card', status: 'done', updatedAt: '2026-10-01T00:00:00.000Z' }]
+    const panelSnapshot = Object.assign({}, deps.useSnapshot(), {
+      tasks: boardTasks,
+      archivedCount: 5,
+      archiveRange: { from: '2024-01-01T00:00:00Z', to: '2024-02-01T00:00:00Z' },
+      scope: {
+        panelSession: 'session-1',
+        total: 30,
+        truncated: true,
+        archivedTotal: 4,
+        sessionSummaries: [{ sessionId: 'session-aaaa', status: 'live', cards: { owned: 1, active: 1 } }],
+      },
+    })
+    let resets = 0
+    const openedSessions = []
+    const panel = createTaskCenter(
+      Object.assign({}, deps, {
+        React: harness.React,
+        StatusView: statusSpy,
+        HistoryView: historySpy,
+        DetailView: detailSpy,
+        historyReset: function () { resets += 1 },
+        openSessionConversation: function (sessionId) { openedSessions.push(sessionId); return true },
+        useSnapshot: () => panelSnapshot,
+        panelState: { view: 'status', selectedId: null, doneAllOpen: false, doneAllArchived: false },
+      }),
+    )
+    const findHistory = (tree) => only(tree, (node) => node.type === historySpy)
+    const findStatus = (tree) => only(tree, (node) => node.type === statusSpy)
+    let tree = renderAt(harness, panel, {})
+    assert.equal(findHistory(tree).length, 0, 'the drawer starts closed')
+    const firstStatus = findStatus(tree)
+    assert.equal(firstStatus.length, 1, 'the status page is the open view')
+    assert.equal(typeof firstStatus[0].props.onOpenHistory, 'function', 'the status page has the history entry')
+    firstStatus[0].props.onOpenHistory()
+    tree = renderAt(harness, panel, {})
+    const drawers = findHistory(tree)
+    assert.equal(drawers.length, 1, 'the entry mounts the history drawer')
+    assert.equal(resets, 1, 'every open resets the drawer cursors')
+    assert.equal(drawers[0].props.project, '/repo', 'the drawer reads the board\'s project')
+    assert.equal(drawers[0].props.liveSessions.length, 1, 'the drawer receives the live summaries it may join')
+    assert.equal(drawers[0].props.onOpenSession('session-aaaa'), true, 'a session row asks the panel to switch conversation')
+    assert.deepEqual(openedSessions, ['session-aaaa'], 'the panel uses the host openSession call')
+    tree = renderAt(harness, panel, {})
+    assert.equal(findHistory(tree).length, 0, 'a successful conversation switch closes the drawer')
+    assert.equal(findStatus(tree).length, 1, 'and leaves the human on the status page')
+    assert.equal(findStatus(tree)[0].props.snapshot, panelSnapshot, 'the board/active lists behind it are unchanged')
+
+    // An archived card opens the task detail (and the drawer gets out of the way).
+    findStatus(tree)[0].props.onOpenHistory()
+    tree = renderAt(harness, panel, {})
+    findHistory(tree)[0].props.onOpenTask('T-77')
+    tree = renderAt(harness, panel, {})
+    assert.equal(findHistory(tree).length, 0, 'opening a card closes the drawer')
+    const details = only(tree, (node) => node.type === detailSpy)
+    assert.equal(details.length, 1, 'the card detail is open')
+    assert.equal(details[0].props.task.id, 'T-77', 'the clicked archived card is the one shown')
+    console.log('PASS  T-243 the panel opens the history drawer from the status page and returns there')
+  }
+}

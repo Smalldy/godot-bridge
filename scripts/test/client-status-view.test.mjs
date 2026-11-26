@@ -273,3 +273,65 @@ console.log('PASS  T-236 an unprobed worktree row shows the domain probe status,
 }
 
 console.log('PASS  StatusView renders the root Agent and live members from snapshot.agentTree')
+
+// ── T-243: the status page's history entry ──────────────────────────────────
+// The archived-card count had no actionable history entry: sessions grow with
+// no archived card at all, so the entry must also appear for a truncated hot
+// page or for host-archived sessions — and never as a dead button.
+{
+  const historyScope = {
+    panelSession: 'session-1',
+    total: 34,
+    truncated: true,
+    archivedTotal: 6,
+    sessionSummaries: [],
+  }
+  let openedHistory = 0
+  const scopeSnapshot = Object.assign({}, snapshot, { archivedCount: 0, archiveRange: null, scope: historyScope })
+  const view = StatusView({
+    t: (key) => key,
+    snapshot: scopeSnapshot,
+    now: 1000,
+    store: { listTasks: async () => ({ ok: true, tasks: [] }) },
+    onOpenHistory: () => { openedHistory += 1 },
+  })
+  const historyButtons = []
+  walk(view, (node) => { if (node.props && node.props['data-action'] === 'history-open') historyButtons.push(node) })
+  assert.equal(historyButtons.length, 1, 'the status page has exactly one history entry')
+  assert.equal(historyButtons[0].props['data-history-open'], 'true')
+  assert.equal(historyButtons[0].props.children, 'historyOpen', 'the entry is labelled 查看历史')
+  historyButtons[0].props.onClick()
+  assert.equal(openedHistory, 1, 'the entry opens the history drawer')
+  const viewText = JSON.stringify(view)
+  assert.ok(viewText.includes('"data-status-archive":"true"'), 'the entry sits in the archive/scan line')
+  assert.ok(viewText.includes('historyEntryLine'), 'with no archived card the line counts the recorded sessions instead')
+  assert.ok(!viewText.includes('"data-action":"archive-open"'), 'no empty archive entry is offered')
+  console.log('PASS  T-243 the status page opens the history drawer from its entry')
+
+  // A project with nothing beyond the hot page shows no dead history entry.
+  const quietSnapshot = Object.assign({}, snapshot, {
+    archivedCount: 0,
+    archiveRange: null,
+    scope: { panelSession: 'session-1', total: 2, truncated: false, archivedTotal: 0, sessionSummaries: [] },
+  })
+  const quiet = StatusView({ t: (key) => key, snapshot: quietSnapshot, now: 1000, store: { listTasks: async () => ({ ok: true, tasks: [] }) } })
+  assert.ok(!JSON.stringify(quiet).includes('data-history-open'), 'a project with nothing historical shows no history entry')
+
+  // Archived CARDS alone keep both entries: the archive stays browsable and the
+  // history drawer still reaches the archived sessions.
+  const archiveOnly = StatusView({
+    t: (key) => key,
+    snapshot: Object.assign({}, snapshot, {
+      archivedCount: 4,
+      archiveRange: { from: '2024-01-01T00:00:00Z', to: '2024-02-01T00:00:00Z' },
+      scope: null,
+    }),
+    now: 1000,
+    store: { listTasks: async () => ({ ok: true, tasks: [] }) },
+    onOpenArchive: () => {},
+  })
+  const archiveText = JSON.stringify(archiveOnly)
+  assert.ok(archiveText.includes('"data-action":"archive-open"'), 'the card archive keeps its own entry')
+  assert.ok(archiveText.includes('"data-action":"history-open"'), 'and the history entry is offered beside it')
+  console.log('PASS  T-243 the status page offers the history entry only when history exists')
+}

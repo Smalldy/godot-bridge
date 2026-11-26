@@ -42,6 +42,19 @@ function createStatusView(deps) {
 		const counts = snapshot.counts === undefined || snapshot.counts === null ? {} : snapshot.counts
 		const archivedCount = Number.isFinite(snapshot.archivedCount) ? snapshot.archivedCount : 0
 		const archiveRange = snapshot.archiveRange === undefined ? null : snapshot.archiveRange
+		// T-243: the project/session scope. The history entry near the top reads the
+		// same block the session table further down renders, so the entry can never
+		// describe a different scope than the table under it.
+		const scope = snapshot.scope !== null && snapshot.scope !== undefined && typeof snapshot.scope === 'object' ? snapshot.scope : null
+		const sessionRows = scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries.filter(function (row) { return row !== null && typeof row === 'object' }) : []
+		const currentSession = scope !== null && typeof scope.panelSession === 'string' && scope.panelSession !== '' ? scope.panelSession : null
+		// T-243: is there a history BEYOND this page? The hot scope already carries
+		// the project's whole session count and its archived count, so the entry is
+		// honest without a second request: more sessions than the hot page holds, or
+		// any host-archived session, or any archived card, means the walk has rows.
+		const archivedSessions = scope !== null && Number.isFinite(scope.archivedTotal) ? scope.archivedTotal : 0
+		const recordedSessions = scope !== null && Number.isFinite(scope.total) ? scope.total : null
+		const historyAvailable = archivedCount > 0 || archivedSessions > 0 || (scope !== null && scope.truncated === true)
 		// How full the board FILE is: the status page warns at 50%/75% of the cap
 		// long before the board would refuse to load at all.
 		const boardSize = snapshot.boardSize === undefined || snapshot.boardSize === null ? null : snapshot.boardSize
@@ -454,8 +467,33 @@ function createStatusView(deps) {
 				Number.isFinite(counts.investigating) && counts.investigating > 0 ? h('div', { className: 'gbt-deckmetric', 'data-kv': 'investigating', 'data-kind': 'investigate' }, h('b', null, String(counts.investigating)), h('span', null, t('statusInvestigating'))) : null,
 			),
 			panelSessionLine,
-			archivedCount > 0
-				? h('div', { className: 'gbt-deckscanline', 'data-status-archive': 'true' }, t('archiveLine').replace('{n}', String(archivedCount)).replace('{range}', archiveRange === null ? '—' : String(archiveRange.from).slice(0, 10) + ' → ' + String(archiveRange.to).slice(0, 10)), ' ', h('button', { type: 'button', className: 'gbt-linkbtn', 'data-action': 'archive-open', onClick: function () { if (props.onOpenArchive !== undefined) props.onOpenArchive() } }, t('archiveOpen')))
+			// T-243: the archive/history line. The archived-card count (with its range)
+			// keeps its own entry, and the history drawer's entry sits beside it: the
+			// drawer also walks SESSIONS, which grow with no archived card at all.
+			historyAvailable
+				? h(
+					'div',
+					{ className: 'gbt-deckscanline', 'data-status-archive': 'true', 'data-history-available': 'true' },
+					archivedCount > 0
+						? t('archiveLine').replace('{n}', String(archivedCount)).replace('{range}', archiveRange === null ? '—' : String(archiveRange.from).slice(0, 10) + ' → ' + String(archiveRange.to).slice(0, 10))
+						: t('historyEntryLine').replace('{n}', recordedSessions === null ? '—' : String(recordedSessions)),
+					' ',
+					archivedCount > 0
+						? h('button', { type: 'button', className: 'gbt-linkbtn', 'data-action': 'archive-open', onClick: function () { if (props.onOpenArchive !== undefined) props.onOpenArchive() } }, t('archiveOpen'))
+						: null,
+					' ',
+					h(
+						'button',
+						{
+							type: 'button',
+							className: 'gbt-linkbtn',
+							'data-action': 'history-open',
+							'data-history-open': 'true',
+							onClick: function () { if (typeof props.onOpenHistory === 'function') props.onOpenHistory() },
+						},
+						t('historyOpen'),
+					),
+				)
 				: null,
 			boardSizeWarn
 				? h('div', { className: 'gbt-deckscanline', 'data-status-board-size': boardSize.level, 'data-board-bytes': String(boardSize.bytes), title: boardSize.warning === null ? '' : String(boardSize.warning) }, t('statusBoardSize').replace('{mb}', String(Math.round((boardSize.bytes / (1024 * 1024)) * 10) / 10)).replace('{limit}', String(Math.round(boardSize.limit / (1024 * 1024)))).replace('{percent}', String(boardSize.percent)).replace('{n}', boardSize.headroomCards === null ? '—' : String(boardSize.headroomCards)))
@@ -772,9 +810,6 @@ function createStatusView(deps) {
 		// T-155 §1/§8: every participating session, aggregated PER SESSION. There is
 		// no "project team" and no primary session — the current chat session is only
 		// highlighted. Stage-role readiness lives here (not in a global warning).
-		const scope = snapshot.scope !== null && snapshot.scope !== undefined && typeof snapshot.scope === 'object' ? snapshot.scope : null
-		const sessionRows = scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries.filter(function (row) { return row !== null && typeof row === 'object' }) : []
-		const currentSession = scope !== null && typeof scope.panelSession === 'string' && scope.panelSession !== '' ? scope.panelSession : null
 		const [sessionFilter, setSessionFilterState] = React.useState(statusUi.sessionFilter)
 		const setSessionFilter = function (next) {
 			statusUi.sessionFilter = next

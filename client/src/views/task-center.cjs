@@ -18,6 +18,11 @@ function createTaskCenter(deps) {
 	const RolesView = deps.RolesView
 	const DetailView = deps.DetailView
 	const DoneAllDrawer = deps.DoneAllDrawer
+	// T-243: the read-only history drawer (sessions + archived cards). It owns its
+	// own cursors and never polls; the panel opens it from the status page.
+	const HistoryView = deps.HistoryView
+	const historyReset = deps.historyReset
+	const openSessionConversation = deps.openSessionConversation
 	const TaskForm = deps.TaskForm
 	// T-205: the settings entry opens a PAGE, not a modal. SettingsPage is the same
 	// component the plugin bundle card mounts; engineScopeOf reads the config scope
@@ -98,6 +103,10 @@ function createTaskCenter(deps) {
 		const [editing, setEditing] = React.useState(null)
 		const [doneAllOpen, setDoneAllOpenState] = React.useState(panelState.doneAllOpen)
 		const [doneAllArchived, setDoneAllArchivedState] = React.useState(panelState.doneAllArchived)
+		// T-243: the history drawer is a transient read surface — it is deliberately
+		// NOT persisted in panelState, so a reload never reopens a page the human
+		// closed. It starts closed and every open resets its cursors.
+		const [historyOpen, setHistoryOpen] = React.useState(false)
 		function setDoneAllArchived(next) {
 			panelState.doneAllArchived = next
 			setDoneAllArchivedState(next)
@@ -908,6 +917,12 @@ function createTaskCenter(deps) {
 					setDoneAllArchived(true)
 					setDoneAllOpen(true)
 				},
+				// T-243: the history entry opens the read-only drawer over this page;
+				// closing it returns to the SAME status page (no view/board change).
+				onOpenHistory: function () {
+					historyReset()
+					setHistoryOpen(true)
+				},
 			})
 			: view === 'roles'
 				? h(RolesView, { snapshot: snapshot, t: t, store: store })
@@ -1022,6 +1037,32 @@ function createTaskCenter(deps) {
 			onClose: closeDetail,
 			onEdit: startEdit,
 				}),
+			// T-243: the history drawer is a READ surface layered over the panel: both
+			// tabs page by cursor and it never polls, so opening it changes neither the
+			// board nor the active-session list behind it.
+			historyOpen
+				? h(HistoryView, {
+					t: t,
+					store: store,
+					now: now,
+					project: typeof snapshot.project === 'string' ? snapshot.project : null,
+					// The panel's own live session summaries: the history page defers
+					// summaries, so this is where a row's live status/card counts come from.
+					liveSessions: scope !== null && Array.isArray(scope.sessionSummaries) ? scope.sessionSummaries : [],
+					onClose: function () { setHistoryOpen(false) },
+					onOpenSession: function (sessionId) {
+						const opened = typeof openSessionConversation === 'function' ? openSessionConversation(sessionId) === true : false
+						// A shell without the workspace service keeps the drawer open and says
+						// so; a real switch closes it, leaving the human on that conversation.
+						if (opened === true) setHistoryOpen(false)
+						return opened
+					},
+					onOpenTask: function (id) {
+						setHistoryOpen(false)
+						openTask(id)
+					},
+				})
+				: null,
 			doneAllOpen
 				? h(DoneAllDrawer, {
 				t: t,
