@@ -1423,16 +1423,20 @@ export function createApi(ctx, options) {
   }
 
   /**
-   * T-221: the live rows of one root, bounded.
+   * T-221/T-261: the live rows of one root, bounded.
    *
-   * A read that overruns answers [] ("nothing proven") instead of waiting; the
-   * merge queue and the stage service both treat an empty answer as "the tree
-   * cannot contradict the release", never as a reason to hold the action.
+   * A read that overruns answers NULL — "cannot tell" — instead of []. The empty
+   * array is a real answer ("this root has no rows") and the stage service uses
+   * that difference: the release gate needs no rows either way, but the orphan
+   * reconciler must never read a timed-out or failed catalog as proof that a
+   * delivered child terminated (T-261 review: [] plus a missing handle cleared a
+   * LIVE tester and started a second one after a reload).
    */
   async function boundedAgentRowsFor(rootId) {
-    if (taskAgents === null || taskAgents === undefined || typeof taskAgents.listFor !== 'function') return []
+    if (taskAgents === null || taskAgents === undefined || typeof taskAgents.listFor !== 'function') return null
     const read = await boundedAwait(() => taskAgents.listFor(rootId), agentListTimeoutMs)
-    return Array.isArray(read.value) ? read.value : []
+    if (read.timedOut === true) return null
+    return Array.isArray(read.value) ? read.value : null
   }
 
   /** The candidate checkout of a task in testing, for the panel and the brief. */
@@ -8362,8 +8366,17 @@ export function createApi(ctx, options) {
         if (result === null || result === undefined) continue
         if (Array.isArray(result.superseded) && result.superseded.length > 0) {
           for (const entry of result.superseded) {
-            superseded.push({ id: id, agentId: entry.agentId, reason: entry.reason })
-            emitActivity(null, 'host-action', 'superseded the ' + String(entry.reason) + ' ' + String(entry.agentId) + ' of ' + id, id, 'system')
+            // released:true/false/null — false means the child is STILL running and
+            // blocked the delivery, so the sweep report never looks healed.
+            const released = entry.released === undefined || entry.released === null ? null : entry.released === true
+            superseded.push({ id: id, agentId: entry.agentId, reason: entry.reason, released: released })
+            emitActivity(
+              null,
+              'host-action',
+              'superseded the ' + String(entry.reason) + ' ' + String(entry.agentId) + ' of ' + id + (released === false ? ' (could NOT be released)' : ''),
+              id,
+              'system',
+            )
           }
         }
         const healed =

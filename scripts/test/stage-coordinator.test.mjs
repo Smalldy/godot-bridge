@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { applyStageDelivery, createStageCoordinator, deliveredOf, deliveryRefusal, orphanTestRoundOf } from '../../plugin/task-center/stage-coordinator.mjs'
 import { normaliseDeliveredTo } from '../../plugin/task-center/schema.mjs'
 import { boardPath } from '../../plugin/task-center/board.mjs'
+import { createStageService as createRealStageService, stageChildNameMatches } from '../../plugin/task-center/stage-service.mjs'
+import { createApi } from '../../plugin/task-center/api.mjs'
 import { PROJECT, boardText, createFakeTaskAgents, createRig as createApiRig } from './support/fixtures.mjs'
 
 const AT = Date.parse('2026-11-22T00:00:00.000Z')
@@ -97,12 +99,14 @@ function createStageService(options) {
     names.set(agentId, nameFor(kind === 'reviewer' ? 'reviewer' : 'tester', task.id, agentId))
     return { ok: true, agentId, name: names.get(agentId) }
   }
-  return {
+  const service = {
     available: opts.available !== false,
     calls,
     live,
     names,
     events,
+    // T-261 review: how many times this process paid for the O(tree) catalog read.
+    treeReads: 0,
     startReviewer(task, brief, extra) {
       return start('reviewer', task, brief, extra)
     },
@@ -110,6 +114,7 @@ function createStageService(options) {
       return start('tester', task, brief, extra)
     },
     async liveStageChildren(task, kind) {
+      service.treeReads += 1
       if (opts.treeUnavailable === true) return { ok: false, code: 'agent-tree-unavailable', rows: null }
       const rows = []
       for (const id of live) rows.push({ id: id, name: names.has(id) ? names.get(id) : String(id), activity: 'running' })
@@ -125,6 +130,7 @@ function createStageService(options) {
       return live.delete(String(agentId))
     },
   }
+  return service
 }
 
 function createRig(options) {
@@ -794,6 +800,130 @@ await check('T-261 a stale handle map never terminates a child the catalog still
   assert.equal(deliveredOf(taskOf(rig.board).test).id, 'tester-live')
 })
 
+await check('T-261 an UNREADABLE catalog plus a missing handle is never termination proof', async () => {
+  const board = testerBoard({
+    test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 4, deliveredTo: { name: 'tester-t-1-old', id: 'tester-old', at: ROUND_AT, generation: 4 } },
+  })
+  // Production shape: the per-root handle map cannot name a child this process did
+  // not start (after a reload it answers false), and the bounded catalog read can
+  // fail. Neither may clear the delivery.
+  const rig = createRig({ board, treeUnavailable: true, localHandle: function () { return false } })
+  const result = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'brief', ensureOpts)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.action, 'needs-reconciliation', JSON.stringify(result))
+  assert.equal(startCount(rig.service), 0, 'a second tester was started behind an unreadable catalog')
+  assert.equal(deliveredOf(taskOf(rig.board).test).id, 'tester-old', 'the delivery was cleared without proof')
+  assert.equal(rig.waits[rig.waits.length - 1].reason, 'awaiting-tester')
+})
+
+await check('T-261 a superseded child that cannot be released BLOCKS the delivery', async () => {
+  let now = AT
+  const board = testerBoard({ test: LOST_ROUND })
+  const rig = createRig({ board, clock: function () { return now }, retryBaseMs: 1000, retryMaxMs: 4000 })
+  const first = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'generation 3 brief', ensureOpts)
+  assert.equal(first.action, 'spawned')
+  const oldAgent = first.agentId
+  // The old tester refuses to be disposed (no handle / dispose throws).
+  rig.service.release = async function (agentId) {
+    rig.service.calls.push({ kind: 'release', agentId: agentId })
+    return false
+  }
+  board.tasks[0].test = { status: 'pending', attempt: 2, at: ROUND_AT, generation: 4, deliveredTo: null }
+  const second = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'generation 4 brief', ensureOpts)
+  assert.equal(second.ok, false, JSON.stringify(second))
+  assert.equal(second.code, 'superseded-child-still-live')
+  assert.equal(second.action, 'delivery-failed')
+  assert.equal(startCount(rig.service), 1, 'a new tester was started behind an undisposable one')
+  assert.equal(rig.service.live.has(oldAgent), true, 'the old child is still live but the test says otherwise')
+  assert.deepEqual(
+    second.superseded.map(function (entry) { return [entry.agentId, entry.reason, entry.released] }),
+    [[oldAgent, 'stale-generation', false]],
+    JSON.stringify(second.superseded),
+  )
+  assert.equal(rig.waits[rig.waits.length - 1].reason, 'delivery-failed')
+  assert.match(String(rig.waits[rig.waits.length - 1].detail), /superseded-child-still-live/)
+  // After the backoff the retry must STILL treat the child as superseded: a
+  // failed release cannot silently turn it into the round's own tester.
+  now += 2000
+  const third = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'generation 4 brief', ensureOpts)
+  assert.equal(third.ok, false, JSON.stringify(third))
+  assert.equal(third.code, 'superseded-child-still-live')
+  assert.equal(deliveredOf(taskOf(rig.board).test), null, 'the stale child was adopted after a failed release')
+  assert.equal(startCount(rig.service), 1, 'the retry spawned a tester although the release still fails')
+})
+
+await check('T-261 a catalog confirmation covers later ticks: a second reconcile reads no tree', async () => {
+  const board = testerBoard({ test: LOST_ROUND })
+  const rig = createRig({
+    board,
+    liveRows: [{ id: 'tester-lost', name: 'tester-t-1-lost', activity: 'running' }],
+    // The production answer for a child this process did not start.
+    localHandle: function () { return false },
+  })
+  const first = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'brief', ensureOpts)
+  assert.equal(first.action, 'adopted', JSON.stringify(first))
+  const readsAfterAdopt = rig.service.treeReads
+  const second = await rig.coordinator.reconcile('tester', taskOf(rig.board), 'brief', ensureOpts)
+  assert.equal(second.ok, true, JSON.stringify(second))
+  assert.equal(second.action, 'live', JSON.stringify(second))
+  assert.equal(rig.service.treeReads, readsAfterAdopt, 'a tick inside the confirmation window paid for the catalog again')
+})
+
+// ── T-261: the REAL identity matcher and the stage service's row contract ───
+await check('T-261 the real stage name matcher attributes only this card\'s children', () => {
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'tester-t-1-abc123'), true)
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'TESTER-T-1-ABC123'), true, 'names are compared case-insensitively')
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'tester-t-1'), true, 'a legacy pre-generation name still matches')
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'tester-t-1-extra-abc123'), false, 'T-1 claimed the child of T-1-extra')
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'tester-t-10-abc123'), false, 'T-1 claimed the child of T-10')
+  assert.equal(stageChildNameMatches('reviewer', 'T-1', 'tester-t-1-abc123'), false, 'a role prefix cannot cross')
+  assert.equal(stageChildNameMatches('tester', 'T-1', 'worker-t-1-abc123'), false)
+  assert.equal(stageChildNameMatches('tester', 'T-1', ''), false)
+  assert.equal(stageChildNameMatches('tester', 'T-1', null), false)
+})
+
+await check('T-261 the real stage service answers live rows, inactive rows and cannot-tell', async () => {
+  const rows = [
+    { id: 'tester-1', name: 'tester-t-1-abc123', activity: 'running' },
+    { id: 'tester-dead', name: 'tester-t-1-dead', activity: 'inactive' },
+    { id: 'reviewer-1', name: 'reviewer-t-1-abc123', activity: 'running' },
+    { id: 'tester-other', name: 'tester-t-10-abc123', activity: 'running' },
+  ]
+  const runtime = {
+    available: true,
+    async listAgentsFor() {
+      return rows
+    },
+    async release() {
+      return true
+    },
+  }
+  const service = createRealStageService({ taskAgents: runtime })
+  const answer = await service.liveStageChildren({ id: 'T-1', ownerSession: 'root' }, 'tester')
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.deepEqual(
+    answer.rows.map(function (row) { return [row.id, row.activity] }),
+    [['tester-1', 'running'], ['tester-dead', 'inactive']],
+    'the service keeps the named rows (including the disposable one) and drops other cards/roles',
+  )
+  const throwing = createRealStageService({
+    taskAgents: {
+      available: true,
+      async listAgentsFor() {
+        throw new Error('the catalog hung up')
+      },
+    },
+  })
+  const unreadable = await throwing.liveStageChildren({ id: 'T-1', ownerSession: 'root' }, 'tester')
+  assert.equal(unreadable.ok, false)
+  assert.equal(unreadable.rows, null, 'a failed read is "cannot tell", never an empty list')
+  const odd = createRealStageService({ taskAgents: { available: true, async listAgentsFor() { return { timedOut: true } } } })
+  const oddAnswer = await odd.liveStageChildren({ id: 'T-1', ownerSession: 'root' }, 'tester')
+  assert.equal(oddAnswer.rows, null)
+  const rootless = await service.liveStageChildren({ id: 'T-1', ownerSession: '' }, 'tester')
+  assert.equal(rootless.rows, null, 'a card with no owning Session cannot be attributed')
+})
+
 await check('T-261 failing deliveries are retried with a capped backoff and end in delivery-failed', async () => {
   let now = AT
   const board = testerBoard({ test: LOST_ROUND })
@@ -875,6 +1005,13 @@ function seededRig(options) {
   const opts = options === undefined ? {} : options
   const rig = createApiRig({ now: opts.now, taskAgents: opts.taskAgents })
   writeSeededBoard(rig.fs, JSON.stringify({ version: 2, seq: 9, dispatch: { state: 'paused' }, tasks: opts.tasks }))
+  // A rig may need its own host bound (the T-261 review's timed-out catalog probe).
+  if (opts.apiOptions !== undefined && opts.apiOptions !== null) {
+    rig.api = createApi(
+      rig.ctx,
+      Object.assign({ state: rig.state, scheduler: rig.scheduler, git: rig.git, taskAgents: opts.taskAgents, now: opts.now }, opts.apiOptions),
+    )
+  }
   return rig
 }
 function rawCard(rig, id) {
@@ -1017,7 +1154,11 @@ const orphanAgents = function () {
     assert.equal(taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).length, 2)
     assert.equal(after.test.deliveredTo.id, taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).pop().agentId)
     const superseded = secondSweep.orphans.superseded.filter(function (entry) { return entry.id === 'T-963' })
-    assert.deepEqual(superseded.map(function (entry) { return entry.reason }), ['stale-generation'], JSON.stringify(superseded))
+    assert.deepEqual(
+      superseded.map(function (entry) { return [entry.reason, entry.released] }),
+      [['stale-generation', true]],
+      JSON.stringify(superseded),
+    )
   })
   rig.scheduler.dispose()
 }
@@ -1113,6 +1254,99 @@ const orphanAgents = function () {
     assert.equal(after.test.deliveredTo, null)
     assert.equal(after.waitingReason, 'awaiting-tester')
     assert.deepEqual(sweep.orphans.failed.map(function (entry) { return entry.code }), ['no-candidate-checkout'])
+  })
+  rig.scheduler.dispose()
+}
+
+{
+  // T-261 review (blocking 1): the REAL bounded adapter. After a reload the handle
+  // map cannot name a child this process did not start (it answers false), and a
+  // failed catalog read must NOT be read as termination.
+  const taskAgents = orphanAgents()
+  taskAgents.taskAgentsFor = function () {
+    return { handleFor: function () { return null } }
+  }
+  taskAgents.listFor = async function () {
+    throw new Error('catalog unavailable')
+  }
+  const rig = seededRig({
+    tasks: [
+      testingCard('T-968', {
+        test: { status: 'pending', attempt: 2, at: ORPHAN_STAMP, generation: 4, deliveredTo: { name: 'tester-t-968-1', id: 'tester-T-968-1', at: ORPHAN_STAMP, generation: 4 } },
+      }),
+    ],
+    taskAgents,
+  })
+  const sweep = await rig.api.autoMergePending(PROJECT)
+  const after = rawCard(rig, 'T-968')
+  check('T-261 a failed catalog read plus a missing handle never clears a delivered tester', () => {
+    assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 800))
+    assert.equal(taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).length, 0, 'a second tester was started')
+    assert.equal(after.test.deliveredTo.id, 'tester-T-968-1', 'the live delivery was cleared without proof')
+    assert.equal(after.waitingReason, 'awaiting-tester')
+    assert.deepEqual(sweep.orphans.superseded, [], 'a failed read was reported as a superseded child')
+    assert.deepEqual(sweep.orphans.failed, [])
+  })
+  rig.scheduler.dispose()
+}
+
+{
+  // T-261 review (blocking 1): the TIMED-OUT variant of the same shape, through
+  // the production bound (api.mjs boundedAgentRowsFor).
+  const taskAgents = orphanAgents()
+  taskAgents.taskAgentsFor = function () {
+    return { handleFor: function () { return null } }
+  }
+  taskAgents.listFor = function () {
+    return new Promise(function () {})
+  }
+  const rig = seededRig({
+    tasks: [
+      testingCard('T-968', {
+        test: { status: 'pending', attempt: 2, at: ORPHAN_STAMP, generation: 4, deliveredTo: { name: 'tester-t-968-1', id: 'tester-T-968-1', at: ORPHAN_STAMP, generation: 4 } },
+      }),
+    ],
+    taskAgents,
+    apiOptions: { agentListTimeoutMs: 25 },
+  })
+  const sweep = await rig.api.autoMergePending(PROJECT)
+  const after = rawCard(rig, 'T-968')
+  check('T-261 a timed-out catalog read never clears a delivered tester', () => {
+    assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 800))
+    assert.equal(taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).length, 0, 'a second tester was started behind a hung catalog')
+    assert.equal(after.test.deliveredTo.id, 'tester-T-968-1')
+    assert.equal(after.waitingReason, 'awaiting-tester')
+    assert.deepEqual(sweep.orphans.superseded, [])
+  })
+  rig.scheduler.dispose()
+}
+
+{
+  // T-261 review (blocking 2): an old-generation child that cannot be disposed
+  // blocks the delivery and the sweep reports released:false.
+  const taskAgents = orphanAgents()
+  const rig = seededRig({ tasks: [testingCard('T-969')], taskAgents })
+  await rig.api.autoMergePending(PROJECT)
+  const startedId = rawCard(rig, 'T-969').test.deliveredTo.id
+  taskAgents.release = async function (agentId) {
+    taskAgents.calls.push({ kind: 'release', agentId: agentId })
+    return false
+  }
+  rewriteCard(rig, 'T-969', function (task) {
+    return Object.assign({}, task, { test: { status: 'pending', attempt: 2, at: ORPHAN_STAMP, generation: 4, deliveredTo: null } })
+  })
+  const secondSweep = await rig.api.autoMergePending(PROJECT)
+  const after = rawCard(rig, 'T-969')
+  check('T-261 an undisposable superseded tester blocks the new delivery and is reported', () => {
+    assert.equal(secondSweep.ok, true, JSON.stringify(secondSweep).slice(0, 800))
+    assert.equal(taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).length, 1, 'a second tester was started behind an undisposable one')
+    assert.equal(taskAgents.live.has(startedId), true)
+    assert.equal(after.test.deliveredTo, null, 'a delivery was recorded while the old child still runs')
+    assert.equal(after.waitingReason, 'delivery-failed')
+    const failed = secondSweep.orphans.failed.filter(function (entry) { return entry.id === 'T-969' })
+    assert.deepEqual(failed.map(function (entry) { return entry.code }), ['superseded-child-still-live'])
+    const superseded = secondSweep.orphans.superseded.filter(function (entry) { return entry.id === 'T-969' })
+    assert.deepEqual(superseded.map(function (entry) { return [entry.agentId, entry.released] }), [[startedId, false]], JSON.stringify(superseded))
   })
   rig.scheduler.dispose()
 }

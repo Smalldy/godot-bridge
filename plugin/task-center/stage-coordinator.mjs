@@ -534,7 +534,14 @@ export function createStageCoordinator(options) {
     return found === undefined ? null : found
   }
 
-  /** Release one child a repair decided is superseded; never throws. */
+  /**
+   * Release one child a repair decided is superseded; never throws.
+   *
+   * The receipt is dropped only when the child is really gone. A FAILED release
+   * keeps it (with its old generation) on purpose: otherwise the next discovery
+   * would see a live child with an unknown generation and ADOPT the very child it
+   * could not dispose — binding a stale-generation tester to the new round.
+   */
   async function releaseSupersededChild(agentId) {
     let released = false
     try {
@@ -542,7 +549,7 @@ export function createStageCoordinator(options) {
     } catch (error) {
       released = false
     }
-    registry.delete(String(agentId))
+    if (released === true) registry.delete(String(agentId))
     return released
   }
 
@@ -563,12 +570,17 @@ export function createStageCoordinator(options) {
    *               too, so an unprovable child is never raced with a second one.
    */
   async function proveDeliveredChild(rootId, delivered, task, kind) {
+    // A recent confirmation — a handle this process owned, or a catalog row it
+    // read — answers for the whole window. The handle map cannot name a child this
+    // process did not start (a reload, another process), so asking it FIRST would
+    // turn every tick into an O(tree) read and would read "no handle here" as
+    // "gone" (T-261 review).
+    if (registeredRecentlyLive(delivered.id)) return { state: 'live' }
     const handle = handleState(rootId, delivered.id)
     if (handle === true) {
       registerChild(delivered.id, { rootId: rootId, taskId: String(task.id), kind: kind, generation: delivered.generation, released: false })
       return { state: 'live' }
     }
-    if (handle === null && registeredRecentlyLive(delivered.id)) return { state: 'live' }
     // Everything else is answered by the catalog when it can be read: a row (the
     // append-only catalog keeps disposed children as activity:'inactive') outranks
     // the handle map, which loses a live child's handle across a plugin reload.
@@ -580,13 +592,15 @@ export function createStageCoordinator(options) {
         return { state: 'live' }
       }
       // A row that says inactive, or a handle map that says gone on a root whose
-      // catalog does not carry the child at all: both are disposal proof.
+      // COMPLETE catalog does not carry the child at all: both are disposal proof.
       if (found !== null || handle === false) return { state: 'terminated', reason: 'delivery-terminated' }
       // Absence alone is NOT proof: a facade that lists only running rows answers
       // absence for a live child too. Keep waiting (T-223).
       return { state: 'unknown', code: 'delivery-unconfirmed' }
     }
-    if (handle === false) return { state: 'terminated', reason: 'delivery-terminated' }
+    // T-261 review: an UNREADABLE catalog (a timed-out or failed read, no runtime)
+    // is never termination proof, whatever the handle map says. After a reload a
+    // live child looks exactly like this, so the round waits instead of clearing.
     return { state: 'unknown', code: answer.code }
   }
 
@@ -699,14 +713,35 @@ export function createStageCoordinator(options) {
       return { ok: true, action: 'needs-reconciliation', deliver: false, code: answer.code === undefined ? null : answer.code, generation: roundGeneration, superseded: superseded, taskId: taskId, kind: kind }
     }
     const adoptable = []
+    // T-261 review: a child that could not be disposed still runs. Starting (or
+    // recording) another tester behind it is the T-197 double-child state, so the
+    // repair fails with a readable wait instead of delivering.
+    let blockedRelease = null
+    function releaseBlock() {
+      if (blockedRelease === null) return null
+      return {
+        ok: false,
+        code: 'superseded-child-still-live',
+        message: 'the superseded ' + kind + ' (' + blockedRelease + ') could not be released; no new child is started behind it',
+        generation: roundGeneration,
+        superseded: superseded,
+        taskId: taskId,
+        kind: kind,
+      }
+    }
     for (const row of liveRowsOf(answer)) {
       const knownGeneration = generationOfRegistered(row.id)
       if (roundGeneration > 0 && knownGeneration > 0 && knownGeneration < roundGeneration) {
         const released = await releaseSupersededChild(row.id)
         superseded.push({ agentId: row.id, reason: 'stale-generation', released: released })
+        if (released !== true) blockedRelease = row.id
         continue
       }
       adoptable.push(row)
+    }
+    if (adoptable.length === 0) {
+      const staleBlock = releaseBlock()
+      if (staleBlock !== null) return staleBlock
     }
     if (adoptable.length > 0) {
       adoptable.sort(function (left, right) {
@@ -720,7 +755,11 @@ export function createStageCoordinator(options) {
         // the rest.
         const released = await releaseSupersededChild(row.id)
         superseded.push({ agentId: row.id, reason: 'duplicate-live-tester', released: released })
+        if (released !== true) blockedRelease = row.id
       }
+      // A duplicate that is still live must not be left behind an adopted one.
+      const duplicateBlock = releaseBlock()
+      if (duplicateBlock !== null) return duplicateBlock
       const knownGeneration = generationOfRegistered(chosen.id)
       const generation = roundGeneration > 0 ? roundGeneration : knownGeneration > 0 ? knownGeneration : 0
       const delivery = {
@@ -807,6 +846,9 @@ export function createStageCoordinator(options) {
       nextRetryAt: exhausted ? null : new Date(nextAt).toISOString(),
       generation: gen,
       detail: detail,
+      // The children a failed repair already touched (a release that did NOT
+      // succeed keeps released:false, so the sweep can report it).
+      superseded: Array.isArray(result.superseded) ? result.superseded : [],
     }
   }
 
