@@ -55,7 +55,7 @@ import { createMergeActions } from './actions/merge.mjs'
 import { createStageService } from './stage-service.mjs'
 // T-223: the ONE authority that starts a reviewer/tester child. No action or
 // API path may call stageAgents.startReviewer/startTester directly.
-import { applyStageDelivery, createStageCoordinator, stageRecordKeyOf } from './stage-coordinator.mjs'
+import { applyStageDelivery, createStageCoordinator, orphanTestRoundOf, stageRecordKeyOf } from './stage-coordinator.mjs'
 // T-221: the bound of a host agent-tree read lives next to the fallback reader,
 // and the stage facade delegates the deferred self-release reconciler to it.
 import { AGENT_LIST_TIMEOUT_MS, forgetDeferredRelease, markDeferredReleaseReturned, reapDeferredReleases } from './task-agents.mjs'
@@ -466,11 +466,23 @@ export function createApi(ctx, options) {
    * re-reads the board inside its per-card queue, reuses an already-delivered
    * child, and records deliveredTo itself before releasing the queue.
    */
+  // T-261: the orphan repair may compress its liveness window and backoff in a
+  // test rig; production uses the coordinator defaults.
+  const stageReconcile = opts.stageReconcile === undefined || opts.stageReconcile === null ? {} : opts.stageReconcile
   const stageCoordinator =
     stageAgents === null
       ? null
       : createStageCoordinator({
           stageService: stageAgents,
+          // T-261: remove a delivery whose child PROVED terminated (guarded by the
+          // id it was read with), so the round can be delivered again.
+          clearDelivery: function (projectPath, taskId, kind, expectedId) {
+            return clearDeadStageDelivery(projectPath, taskId, kind, expectedId)
+          },
+          liveConfirmMs: Number.isFinite(stageReconcile.liveConfirmMs) ? stageReconcile.liveConfirmMs : undefined,
+          retryBaseMs: Number.isFinite(stageReconcile.retryBaseMs) ? stageReconcile.retryBaseMs : undefined,
+          retryMaxMs: Number.isFinite(stageReconcile.retryMaxMs) ? stageReconcile.retryMaxMs : undefined,
+          retryMaxAttempts: Number.isFinite(stageReconcile.retryMaxAttempts) ? stageReconcile.retryMaxAttempts : undefined,
           readBoard: async function (projectPath) {
             const read = await readBoardOrFail(projectPath)
             return read.failed === undefined ? { board: read.board } : { failure: read.failed }
@@ -2981,14 +2993,20 @@ export function createApi(ctx, options) {
     return markWaiting(projectPath, taskId, reason, detail, { projectPath: projectPath, by: 'host', role: 'user', agent: null })
   }
 
-  /** Drop the coordinator's own 'awaiting-tester' marker; any other wait stays. */
+  /**
+   * Drop the coordinator's own delivery markers ('awaiting-tester',
+   * 'delivery-failed'); any other wait stays. T-261: a later successful delivery
+   * must clear the delivery-failed marker too, or a repaired round would keep
+   * showing the failure forever.
+   */
   async function clearAwaitingTester(projectPath, taskId) {
     try {
       return await state.apply(
         projectPath,
         (board) => {
           const task = model.findTask(board, taskId)
-          if (task === undefined || task === null || task.waitingReason !== 'awaiting-tester') return null
+          if (task === undefined || task === null) return null
+          if (task.waitingReason !== 'awaiting-tester' && task.waitingReason !== 'delivery-failed') return null
           const tasks = board.tasks.map((entry) =>
             String(entry.id) === String(taskId) ? Object.assign({}, entry, { waitingReason: null, waitingDetail: null }) : entry,
           )
@@ -4440,6 +4458,12 @@ export function createApi(ctx, options) {
   async function clearStageDeliveredTo(projectPath, taskId, kind, expectedId) {
     const key = stageRecordKeyOf(kind)
     if (key === null) return false
+    // T-261: an unguarded clear (expectedId null) is the takeover's "the caller
+    // already blanked the record" path. A delivery that LANDS between the caller's
+    // read and this write must win: clearing (and bumping) it would leave a live,
+    // unrecorded child behind the round and the next ensure would start a second
+    // tester. Report the refusal so the caller re-reads instead of spawning.
+    let moved = false
     try {
       const applied = await state.apply(
         projectPath,
@@ -4449,15 +4473,14 @@ export function createApi(ctx, options) {
             const record = task[key]
             if (record === null || record === undefined || typeof record !== 'object') return task
             const delivered = record.deliveredTo
-            if (
-              delivered !== null &&
-              delivered !== undefined &&
-              typeof delivered.id === 'string' &&
-              typeof expectedId === 'string' &&
-              delivered.id !== expectedId
-            ) {
-              // A different child was delivered meanwhile: the landed state wins.
-              return task
+            const landed = delivered !== null && delivered !== undefined && typeof delivered.id === 'string' && delivered.id !== ''
+            if (landed === true) {
+              if (typeof expectedId !== 'string' || expectedId === '' || delivered.id !== expectedId) {
+                // A delivery the caller did not expect (or a different child):
+                // the landed state wins.
+                moved = true
+                return task
+              }
             }
             // T-259: re-delivering the round to a new owner is a new delivery
             // generation, so a late write from the previous owner is refused.
@@ -4469,9 +4492,63 @@ export function createApi(ctx, options) {
         },
         writePolicyFor(projectPath),
       )
+      if (moved === true) return false
       return applied.failed === null
     } catch (error) {
       return false
+    }
+  }
+
+  /**
+   * T-261: clear a delivery whose child PROVED terminated, keeping the round's
+   * generation.
+   *
+   * clearStageDeliveredTo is the TAKEOVER seam: it bumps the generation because a
+   * new owner is bound to a new delivery identity. A terminated child has no
+   * write left to refuse, so the orphan repair keeps the round's generation and
+   * only removes the stale record: the replacement child then takes the SAME
+   * generation, which deliveryRefusal accepts because no record names it.
+   *
+   * Guarded twice: only a PENDING round is touched, and only while the record
+   * still names the exact id the repair saw. A delivery that landed meanwhile
+   * answers `delivery-moved` and is left alone — a second tester is never raced.
+   */
+  async function clearDeadStageDelivery(projectPath, taskId, kind, expectedId) {
+    const key = stageRecordKeyOf(kind)
+    if (key === null) return { ok: false, code: 'invalid-stage-kind', message: 'unknown stage kind ' + String(kind) }
+    if (typeof expectedId !== 'string' || expectedId === '') {
+      return { ok: false, code: 'invalid-delivery', message: 'clearing a terminated delivery needs the id it was read with' }
+    }
+    let moved = false
+    try {
+      const applied = await state.apply(
+        projectPath,
+        (board) => {
+          const tasks = board.tasks.map((task) => {
+            if (String(task.id) !== String(taskId)) return task
+            const record = task[key]
+            if (record === null || record === undefined || typeof record !== 'object') return task
+            if (record.status !== 'pending') return task
+            const delivered = record.deliveredTo
+            if (delivered === null || delivered === undefined) return task
+            if (typeof delivered.id !== 'string' || delivered.id === '') return task
+            if (delivered.id !== expectedId) {
+              moved = true
+              return task
+            }
+            return Object.assign({}, task, { [key]: Object.assign({}, record, { deliveredTo: null }) })
+          })
+          return { ok: true, board: Object.assign({}, board, { tasks: tasks }), events: [] }
+        },
+        writePolicyFor(projectPath),
+      )
+      if (applied.failed !== null && applied.failed !== undefined) {
+        return { ok: false, code: typeof applied.failed.code === 'string' ? applied.failed.code : 'delivery-clear-failed', message: applied.failed.message }
+      }
+      if (moved === true) return { ok: false, code: 'delivery-moved', message: 'a different child owns the round now' }
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, code: 'delivery-clear-failed', message: messageOf(error) }
     }
   }
 
@@ -8196,6 +8273,123 @@ export function createApi(ctx, options) {
     return recovered
   }
 
+  /**
+   * T-261: the ORPHAN test-round reconciler — the recovery half of T-259.
+   *
+   * A card can be left in the T-259 shape the lifecycle assumes never happens:
+   * `test.status=pending`, no `deliveredTo`, no `waitingReason` (a crash between
+   * a reset and its delivery, or a board written by an older plugin), or it can
+   * name a child that terminated. The UI could only say "未分配" for all of them.
+   *
+   * This pass runs at boot and on every host tick (index.mjs drives
+   * autoMergePending at both). For every card orphanTestRoundOf() reports:
+   *
+   *   - adopt a live child the board lost, or re-brief the recorded one the round
+   *     generation moved past — never a second child;
+   *   - release a child of an older generation instead of adopting it;
+   *   - clear a delivery whose child proved terminated and deliver again;
+   *   - leave an unprovable delivery alone with a readable `awaiting-tester`;
+   *   - write `delivery-failed` + its typed code on a failure and retry with the
+   *     coordinator's capped backoff (the card keeps that state if it gives up).
+   *
+   * Idempotent and non-competing by construction: a card this pass touched is in
+   * `startedThisSweep`, so the recoverWaiting pass of the SAME sweep cannot start
+   * a second child; concurrent sweeps share ONE flight; and only a pending TEST
+   * round is looked at, so the merge worker's passed-round path is never touched.
+   */
+  const orphanReconcileFlights = new Map()
+  async function reconcileOrphanTestRounds(projectPath, startedThisSweep) {
+    if (stageCoordinator === null || typeof stageCoordinator.reconcile !== 'function') {
+      return { ok: true, recovered: [], failed: [], superseded: [], skipped: true, code: 'agent-runtime-unavailable' }
+    }
+    if (typeof projectPath !== 'string' || projectPath === '') {
+      return { ok: false, code: 'missing-project', message: 'the orphan reconciler needs a project', recovered: [], failed: [], superseded: [] }
+    }
+    const flightKey = String(projectPath)
+    // A card this pass touched is marked in the caller's sweep set, so the later
+    // recoverWaiting pass — and any sweep that only JOINED this flight — cannot
+    // start a second child for the same card.
+    function seedSweep(shared, target) {
+      if (target === undefined || target === null || shared === null || shared === undefined) return
+      for (const entry of Array.isArray(shared.recovered) ? shared.recovered : []) target.add(String(entry.id))
+      for (const entry of Array.isArray(shared.failed) ? shared.failed : []) target.add(String(entry.id))
+    }
+    const inFlight = orphanReconcileFlights.get(flightKey)
+    if (inFlight !== undefined) {
+      const shared = await inFlight
+      seedSweep(shared, startedThisSweep)
+      return shared
+    }
+    const run = (async function () {
+      const read = await readBoardOrFail(projectPath)
+      if (read.failed !== undefined) {
+        return { ok: false, code: read.failed.code, message: read.failed.message, recovered: [], failed: [], superseded: [] }
+      }
+      const board = read.board
+      const running = startedThisSweep === undefined || startedThisSweep === null ? null : startedThisSweep
+      const recovered = []
+      const failed = []
+      const superseded = []
+      for (const task of board.tasks) {
+        const orphan = orphanTestRoundOf(task)
+        if (orphan === null) continue
+        const id = String(task.id)
+        if (running !== null) {
+          // ONE attempt per card per sweep, shared with recoverWaiting.
+          if (running.has(id)) continue
+          running.add(id)
+        }
+        const candidate = candidateOf(projectPath, board, task)
+        const cwd = stageCwdFor(candidate)
+        const extra = Object.assign({ projectPath: projectPath }, cwd === null ? {} : cwd)
+        // A round with no candidate checkout cannot be handed to a tester: the
+        // repair (adopt/release/clear) still runs, but no child is started for a
+        // tree that does not exist.
+        if (candidate === null) extra.repairOnly = true
+        let result = null
+        try {
+          if (candidate === null) {
+            result = await stageCoordinator.reconcile('tester', task, null, extra)
+          } else {
+            const brief = testerBriefFor(task, projectPath, candidate, {
+              godot: await godotInfoFor(projectPath, candidate.path),
+            })
+            result = await stageCoordinator.reconcile('tester', task, brief, extra)
+          }
+        } catch (error) {
+          result = { ok: false, code: 'reconcile-failed', message: messageOf(error) }
+        }
+        if (result === null || result === undefined) continue
+        if (Array.isArray(result.superseded) && result.superseded.length > 0) {
+          for (const entry of result.superseded) {
+            superseded.push({ id: id, agentId: entry.agentId, reason: entry.reason })
+            emitActivity(null, 'host-action', 'superseded the ' + String(entry.reason) + ' ' + String(entry.agentId) + ' of ' + id, id, 'system')
+          }
+        }
+        const healed =
+          result.ok === true &&
+          (result.action === 'adopted' || result.action === 'spawned' || result.action === 'reused' || result.action === 'rebind' || result.resent === true)
+        if (healed) {
+          recovered.push({ id: id, action: result.action, agentId: result.agentId === undefined ? null : result.agentId, generation: result.generation === undefined ? null : result.generation })
+          continue
+        }
+        if (result.ok !== true || result.action === 'awaiting-candidate') {
+          failed.push({ id: id, code: result.code, message: result.message, attempt: result.attempt === undefined ? null : result.attempt })
+        }
+      }
+      return { ok: true, recovered: recovered, failed: failed, superseded: superseded }
+    })()
+    orphanReconcileFlights.set(flightKey, run)
+    let result = null
+    try {
+      result = await run
+    } finally {
+      if (orphanReconcileFlights.get(flightKey) === run) orphanReconcileFlights.delete(flightKey)
+    }
+    seedSweep(result, startedThisSweep)
+    return result
+  }
+
   async function autoMergePending(projectPath) {
     // The host calls this every few seconds (index.mjs:372-381), so this is the
     // archive sweep's real trigger — at boot and on every tick after it. There is
@@ -8219,14 +8413,24 @@ export function createApi(ctx, options) {
     // just started (the stage service replaces a card's child, it does not reuse
     // it), so one attempt per card per sweep is kept in a shared set.
     const startedThisSweep = new Set()
+    // T-261: orphan test rounds are recovered FIRST — before the waiting-marker
+    // pass can look at them — and the cards this pass touched are marked in
+    // startedThisSweep, so no later pass of the same sweep can start a second
+    // child for the same card.
+    let orphanResult = null
+    try {
+      orphanResult = await reconcileOrphanTestRounds(projectPath, startedThisSweep)
+    } catch (error) {
+      orphanResult = { ok: false, code: 'reconcile-failed', message: messageOf(error), recovered: [], failed: [], superseded: [] }
+    }
     {
       const waiting = await readBoardOrFail(projectPath)
       if (waiting.failed === undefined && waiting.board.tasks.some((task) => typeof task.waitingReason === 'string' && task.waitingReason !== '')) {
         await recoverWaiting(projectPath, waiting.board, { projectPath: projectPath, by: 'system', role: 'user', agent: null }, rebuiltThisSweep, startedThisSweep)
       }
     }
-    if (autoMerge !== true) return ok({ merged: [], skipped: [], disabled: true, archive: archiveResult })
-    if (merger === null) return ok({ merged: [], skipped: [], disabled: true })
+    if (autoMerge !== true) return ok({ merged: [], skipped: [], disabled: true, archive: archiveResult, orphans: orphanResult })
+    if (merger === null) return ok({ merged: [], skipped: [], disabled: true, orphans: orphanResult })
     let read = await readBoardOrFail(projectPath)
     if (read.failed !== undefined) return read.failed
     const systemContext = { projectPath: projectPath, by: 'system', role: 'user', agent: null }
@@ -8311,7 +8515,7 @@ export function createApi(ctx, options) {
     if (state !== null && state !== undefined && state.memory !== undefined) {
       state.memory.lastSweep = { at: new Date(clock()).toISOString(), merged: merged.length, skipped: skipped.length }
     }
-    return ok({ merged: merged, skipped: skipped })
+    return ok({ merged: merged, skipped: skipped, orphans: orphanResult })
   }
 
   // ── actions ──────────────────────────────────────────────────────────────
@@ -8804,6 +9008,9 @@ export function createApi(ctx, options) {
     taskDetail: taskDetail,
     taskList: taskList,
     autoMergePending: autoMergePending,
+    // T-261: the orphan test-round reconciler. autoMergePending calls it at boot
+    // and on every tick; it is also exposed so a host can run it on its own.
+    reconcileStageRounds: reconcileOrphanTestRounds,
     reapStageReleases: reapStageReleases,
     actions: ACTIONS,
     readActions: READ_ACTIONS,

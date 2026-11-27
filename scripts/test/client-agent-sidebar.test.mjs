@@ -181,6 +181,16 @@ const copy = {
   agentStageNoSessionHint: '这个阶段还没有会话',
   agentStageUnavailable: '不可用',
   agentStageNoWorkspace: '当前宿主没有切换会话的服务，三行阶段入口都不可用',
+  agentStageWaitingTester: '等待测试',
+  agentStageWaitingTesterHint: '测试轮次还没有可确认的 tester；宿主会继续投递，不会另起一个',
+  agentStageDeliveryFailed: '投递失败',
+  agentStageDeliveryFailedHint: '宿主投递 tester 失败，正在按退避重试；也可以人工刷新这一轮',
+  agentStageMerging: '合并中',
+  agentStageMergingHint: '测试已通过，等待宿主合并；这一轮没有新的阶段会话',
+  // T-261: the state row's pill shows the ROUND status from the shared namespace.
+  testPending: '待测试',
+  testPassed: '测试通过',
+  testFailed: '测试未通过',
   agentTabSwitchNote: '切到子代理后，右侧栏属于子代理会话，本会话的标签不会跟随',
   agentStatusRunning: '运行中',
   agentStatusIdle: '空闲',
@@ -1287,6 +1297,110 @@ guideDispose()
   }
 }
 
+// ── T-261: a TEST row without a session names the host state ───────────────
+//
+// The bug: a test round waiting for its tester, a delivery the host failed to
+// land and a passed round waiting for the merge worker all rendered as
+// "未分配 / 不可用". The row now carries the state, its pill carries the ROUND
+// status, and the open action still needs a REAL session.
+{
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'testing', waitingReason: 'awaiting-tester', test: { status: 'pending' } }, 'test'), 'waiting-tester')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'testing', waitingReason: 'delivery-failed', test: { status: 'pending' } }, 'test'), 'delivery-failed')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'testing', phase: 'merge', test: { status: 'passed' } }, 'test'), 'merging')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'testing', test: { status: 'passed' }, merge: { status: 'open' } }, 'test'), 'merging')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'testing', test: { status: 'pending' } }, 'test'), null, 'a plain pending round has no state')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'reviewing', waitingReason: 'awaiting-tester', test: null }, 'review'), null, 'only the test row has states')
+  assert.equal(sidebar.stageStateOf(null, 'test'), null)
+
+  const orphanCards = [
+    {
+      id: 'T-WAIT',
+      title: 'waiting for tester',
+      status: 'testing',
+      assignee: { name: 'worker-x', session: 'session-worker' },
+      review: { status: 'approved' },
+      test: { status: 'pending', deliveredTo: null },
+      waitingReason: 'awaiting-tester',
+      waitingDetail: 'no confirmable tester yet',
+      ownerSession: 'session-root',
+    },
+    {
+      id: 'T-FAIL',
+      title: 'delivery failed',
+      status: 'testing',
+      assignee: { name: 'worker-x', session: 'session-worker' },
+      review: { status: 'approved' },
+      test: { status: 'pending', deliveredTo: null },
+      waitingReason: 'delivery-failed',
+      waitingDetail: 'spawn-failed',
+      ownerSession: 'session-root',
+    },
+    {
+      id: 'T-MERGE',
+      title: 'merging',
+      status: 'testing',
+      phase: 'merge',
+      assignee: { name: 'worker-x', session: 'session-worker' },
+      review: { status: 'approved' },
+      test: { status: 'passed', deliveredTo: null },
+      merge: { status: 'open' },
+      ownerSession: 'session-root',
+    },
+  ]
+  const waitRows = sidebar.stageSessionsOf(orphanCards[0])
+  assert.equal(waitRows[2].state, 'waiting-tester', 'the test row carries the recorded wait')
+  assert.equal(waitRows[0].state, null, 'a row with a session keeps its agent instead of a state')
+
+  const previous = storeSnapshot
+  storeSnapshot = { tasks: orphanCards, agentTree: { available: true, root: null, members: [], count: 0, error: null }, activityEvents: null }
+  try {
+    const view = createView()
+    const host = createHost()
+    const disposal = view.mount(host.host, { store: store, locale: locale, ns: 'godotBridgeAgentTab', taskNs: 'godotBridgeTaskCenter' })
+
+    const waitBody = view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-WAIT') })
+    const waitRow = stageRowOf(waitBody, 'test')
+    assert.equal(waitRow.props['data-agent-stage-state'], 'waiting-tester')
+    assert.equal(waitRow.props['data-agent-stage-has-session'], 'false')
+    assert.equal(waitRow.props['data-agent-stage-session'], '')
+    const waitName = findNode(waitRow, (node) => node.props !== undefined && node.props['data-agent-stage-state-label'] !== undefined)
+    assert.ok(waitName !== null, 'the row names its state')
+    assert.equal(waitName.props.children, '等待测试', 'the row says waiting for tester instead of 未分配')
+    assert.ok(JSON.stringify(waitName).includes('tester'), 'the state explains itself in its title')
+    const waitPill = findNode(waitRow, (node) => node.props !== undefined && node.props['data-agent-stage-status'] !== undefined)
+    assert.equal(waitPill.props['data-agent-stage-status'], 'pending', 'the pill carries the ROUND status')
+    assert.equal(waitPill.props['data-status'], 'pending')
+    const waitButton = stageButtonOf(waitBody, 'test')
+    assert.equal(waitButton.props.disabled, true, 'a state row without a session is not clickable')
+    assert.equal(waitButton.props['data-agent-session'], '', 'no session is minted for a state row')
+    assert.equal(waitButton.props.title, '测试轮次还没有可确认的 tester；宿主会继续投递，不会另起一个')
+    assert.doesNotThrow(() => waitButton.props.onClick({}), 'clicking a state row never throws')
+
+    const failRow = stageRowOf(view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-FAIL') }), 'test')
+    assert.equal(failRow.props['data-agent-stage-state'], 'delivery-failed')
+    assert.ok(JSON.stringify(failRow).includes('投递失败'), 'the failed delivery is named')
+    const failButton = stageButtonOf(view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-FAIL') }), 'test')
+    assert.equal(failButton.props.disabled, true)
+
+    const mergeRow = stageRowOf(view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-MERGE') }), 'test')
+    assert.equal(mergeRow.props['data-agent-stage-state'], 'merging')
+    assert.ok(JSON.stringify(mergeRow).includes('合并中'), 'the merge phase is named')
+    const mergePill = findNode(mergeRow, (node) => node.props !== undefined && node.props['data-agent-stage-round'] !== undefined)
+    assert.equal(mergePill.props['data-agent-stage-round'], 'passed')
+    assert.equal(mergePill.props['data-status'], 'passed')
+    assert.equal(stageButtonOf(view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-MERGE') }), 'test').props.disabled, true)
+
+    // The develop/review rows keep the plain not-assigned vocabulary.
+    const plainBody = view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-WAIT') })
+    assert.equal(stageRowOf(plainBody, 'develop').props['data-agent-stage-state'], '')
+    assert.equal(stageRowOf(plainBody, 'review').props['data-agent-stage-state'], '')
+    assert.deepEqual(host.calls.sessions, [], 'rendering state rows never switches the main view')
+    disposal()
+  } finally {
+    storeSnapshot = previous
+  }
+}
+
 // ── T-234: the tab reads its CARD's detail, not the whole board ─────────────
 // T-227 made every mounted tab refresh the SHARED board through the store's
 // load(): a tab that only renders ONE card's review/test deliveredTo plus the
@@ -2145,6 +2259,11 @@ assert.ok(BUNDLE.includes('isTaskGone'), 'the shipped bundle carries the confirm
 assert.ok(BUNDLE.includes('data-agent-active-only'), 'the shipped bundle marks an active-only tree')
 assert.ok(BUNDLE.includes('agentStatusHistory'), 'the shipped bundle carries the history agent status')
 assert.ok(BUNDLE.includes('data-agent-stage-source'), 'the shipped bundle says where a stage identity came from')
+// T-261: the shipped bundle carries the waiting/delivery/merge state vocabulary.
+assert.ok(BUNDLE.includes('agentStageWaitingTester'), 'the bundle carries the waiting-for-tester state')
+assert.ok(BUNDLE.includes('agentStageDeliveryFailed'), 'the bundle carries the delivery-failed state')
+assert.ok(BUNDLE.includes('agentStageMerging'), 'the bundle carries the merging state')
+assert.ok(BUNDLE.includes('data-agent-stage-state'), 'the bundle exposes the stage state on the row')
 
 // T-227/T-234: the tab owns only its own refresh timer; the panel's poll is not
 // its to start or stop, and the sidebar module never calls either method.
@@ -2162,6 +2281,14 @@ assert.ok(AGENT_SIDEBAR_SOURCE.includes('agentsView'), 'the agent tab renders th
 // tab marks the tree's scope and resolves a historical stage from the record.
 assert.ok(AGENT_SIDEBAR_SOURCE.includes('data-agent-active-only'), 'the agent tab exposes the active-only tree scope')
 assert.ok(AGENT_SIDEBAR_SOURCE.includes('data-agent-stage-source'), 'the agent tab says whether a stage identity is live or recorded')
+// T-261: the state replaces only the "not assigned" placeholder; the action still
+// depends on a real session (canOpen is computed from hasSession + workspace).
+assert.ok(AGENT_SIDEBAR_SOURCE.includes('data-agent-stage-state'), 'the agent tab exposes a stage state')
+assert.ok(AGENT_SIDEBAR_SOURCE.includes('stageStateOf'), 'the agent tab derives the stage state from the board')
+assert.ok(
+  AGENT_SIDEBAR_SOURCE.includes('const canOpen = hasSession && workspace !== null'),
+  'the stage action still requires a real session and a workspace',
+)
 assert.ok(AGENT_SIDEBAR_SOURCE.includes("status === 'history' ? 'agentStatusHistory'"), 'the agent tab labels a recorded, no-longer-live stage as history')
 
 console.log('PASS  agent sidebar registers a multiple tab type, opens one independent tab per card in the host session, verifies the strip delta, lists the develop/review/test stage sessions (exact-card only, reused sessions allowed, missing stages disabled, no-workspace disabled with a note), and reads ONLY its card detail plus the agents domain (a real store serves the open with /task + /meta and no /state, the 5 s tick re-reads the card inside the meta TTL, a deliveredTo reaches the review/test rows, a failed detail keeps the last good card, an action invalidates the detail so the summary renders until the next read, a recorded /meta failure is not retried by the tab, a delete answer or a /task unknown-task forgets the card and stops polling it, a project switch clears it, hidden pauses, unmount clears, and the panel poll is never started or stopped), switches to the host conversation (and says the subagent switch takes the sidebar with it), keeps the last good board through a failed poll in the legacy snapshot path, and degrades safely; T-241: an ACTIVE-ONLY tree still resolves and labels a historical stage agent from the card record')

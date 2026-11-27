@@ -56,15 +56,60 @@
  * probe(kind, task) exposes the same liveness tri-state to the host reset path,
  * which must decide "reuse" vs "replace" without guessing.
  *
- * Liveness never reads the agent tree. The tree is O(host) and was the T-221
- * incident; here "live" means a handle this process registered for THIS delivery
- * (or a live local handle the host facade can name). Nothing else is treated as
- * proof, so a card can wait but can never be double-spawned.
+ * T-261 adds the RECOVERY half. A round can still be left `pending` with no
+ * delivery (a crash between a reset and its delivery, a board written by an older
+ * plugin), or can name a child that terminated. reconcile(kind, task, brief,
+ * extra) repairs that state on the host sweep before delivering:
+ *
+ *   - a live child of the card the board lost is ADOPTED: the delivery is
+ *     recorded bound to the round's generation and the receipt registered, so no
+ *     second child is started;
+ *   - a child of an OLDER generation is never adopted: it is marked superseded,
+ *     released, and the round's own generation is then delivered;
+ *   - a recorded delivery whose child PROVED terminated (handle map gone, or the
+ *     append-only catalog carries it as activity:'inactive') is cleared with the
+ *     exact id it was read with, and the round is delivered again;
+ *   - an unprovable child is left alone with an `awaiting-tester` wait — T-223's
+ *     rule that an unconfirmed child is never raced still holds;
+ *   - a failed repair/delivery writes `waitingReason=delivery-failed` with its
+ *     typed code and is retried with a CAPPED exponential backoff. The last
+ *     attempt leaves the readable failure on the card instead of looping.
+ *
+ * The repair never starts a child; ensure() remains the ONE start authority, and
+ * reconcile() calls it only after the repair turn released the card's queue. A
+ * repaired round is a no-op on the next tick, so an N-tick sweep can never stack
+ * testers or board writes.
+ *
+ * The SPAWN decision never reads the agent tree. The tree is O(host) and was the
+ * T-221 incident; for ensure(), "live" means a handle this process registered for
+ * THIS delivery (or a live local handle the host facade can name). Nothing else is
+ * treated as proof, so a card can wait but can never be double-spawned.
+ *
+ * T-261's reconciliation DOES ask the stage service for the card's own children
+ * (name-attributed, host-bounded), because adopting a live child the board lost —
+ * or clearing a delivery that proved terminated — is the only way to end the
+ * T-223 "wait forever" state without racing a second tester. A tree answer never
+ * starts a child on its own: the delivery still goes through ensure(), and an
+ * unprovable child still waits.
  */
 
 import { testGenerationOf } from './schema.mjs'
 
 export const STAGE_KINDS = Object.freeze(['reviewer', 'tester'])
+
+/**
+ * T-261: the delivery retry policy of the orphan reconciler.
+ *
+ * A repair that fails writes `waitingReason=delivery-failed` with the typed code
+ * and is retried with a capped exponential backoff — never in a tight loop. After
+ * `maxAttempts` the round stops trying and keeps the readable failure ON the
+ * card until the round's generation changes (a reset, a new review round) or a
+ * person refreshes it. A NEW generation resets the attempt counter: it is a new
+ * round, not a retry of the old one.
+ */
+export const STAGE_RETRY_DEFAULTS = Object.freeze({ baseMs: 5000, maxMs: 300000, maxAttempts: 6 })
+/** T-261: how long a tree-confirmed live child is trusted without a fresh proof. */
+export const STAGE_LIVE_CONFIRM_MS = 30 * 1000
 
 const STAGE_STATUS = Object.freeze({ reviewer: 'reviewing', tester: 'testing' })
 const RECORD_KEY = Object.freeze({ reviewer: 'review', tester: 'test' })
@@ -102,6 +147,50 @@ export function deliveredOf(record) {
     generation: Number.isFinite(delivered.generation) ? Math.floor(delivered.generation) : null,
     at: typeof delivered.at === 'string' && delivered.at !== '' ? delivered.at : null,
   }
+}
+
+/**
+ * T-261: the waiting reasons the coordinator OWNS. A card carrying one of these
+ * is still the reconciler's to repair; any other reason belongs to another gate
+ * (candidate-stale, needs-rebase, file-lock, tester-unavailable, ...) and must
+ * not be touched — that is what keeps the orphan pass from competing with the
+ * merge worker or the dispatch gate.
+ */
+export const STAGE_WAITING_REASONS = Object.freeze(['awaiting-tester', 'delivery-failed'])
+
+/**
+ * T-261: is this TEST round an orphan the reconciler must look at? PURE.
+ *
+ * The T-259 shape (`pending` + no `deliveredTo` + no `waitingReason`) is what a
+ * crash between the reset and the delivery leaves behind, and it used to render
+ * as "未分配" forever. The second shape is a round that NAMES a delivery whose
+ * child terminated; the liveness proof needs the runtime, so this detector only
+ * reports that the round is worth reconciling and the reconciler decides.
+ *
+ * Answers null for every card another gate owns: the round is closed, the card
+ * left testing, a merge-* block is recorded, or the waiting reason is not one of
+ * the coordinator's own. A delivery is NEVER overridden here; only a card whose
+ * delivery already proved gone reaches the repair.
+ *
+ * @returns {null | { taskId, generation, delivered, waitingReason, reason }}
+ *   reason: 'no-delivery' | 'awaiting-tester' | 'delivery-failed' |
+ *           'referenced-delivery'
+ */
+export function orphanTestRoundOf(task) {
+  if (isObject(task) === false) return null
+  if (String(task.status) !== 'testing') return null
+  const record = stageRecordOf(task, 'tester')
+  if (record === null || record.status !== 'pending') return null
+  const waitingReason = typeof task.waitingReason === 'string' && task.waitingReason !== '' ? task.waitingReason : null
+  if (waitingReason !== null && STAGE_WAITING_REASONS.indexOf(waitingReason) < 0) return null
+  const merge = isObject(task.merge) ? task.merge : null
+  // The merge worker owns a close request; a pending round can only belong to an
+  // OPEN one. A conflict/failed/rejected request is a merge-* block, not this.
+  if (merge !== null && merge.status !== 'open') return null
+  const delivered = deliveredOf(record)
+  const generation = testGenerationOf(record)
+  const reason = delivered === null ? (waitingReason === null ? 'no-delivery' : waitingReason) : waitingReason === null ? 'referenced-delivery' : waitingReason
+  return { taskId: String(task.id), generation: generation, delivered: delivered, waitingReason: waitingReason, reason: reason }
 }
 
 /**
@@ -239,6 +328,12 @@ export function applyStageDelivery(board, taskId, kind, delivery) {
  *   noteWaiting     async (projectPath, taskId, reason, detail) => anything
  *                   reason === null clears the coordinator's own marker. Writes
  *                   are best effort: a waiting marker must never fail an action.
+ *   clearDelivery   async (projectPath, taskId, kind, expectedId) => { ok } |
+ *                   { ok:false, code, message }   (T-261) removes a delivery whose
+ *                   child PROVED terminated, guarded by the id the repair saw.
+ *   liveConfirmMs   how long a tree-confirmed child is trusted (T-261)
+ *   retryBaseMs / retryMaxMs / retryMaxAttempts
+ *                   the bounded delivery backoff (T-261)
  *   clock           () => ms
  */
 export function createStageCoordinator(options) {
@@ -264,12 +359,27 @@ export function createStageCoordinator(options) {
         : async function () {
             return false
           }
+  // T-261: the one seam that removes a delivery whose child PROVED terminated.
+  // Guarded by the delivered id: a delivery that landed meanwhile is left alone,
+  // so a repair can never blank a newer child's record.
+  const clearDelivery = typeof opts.clearDelivery === 'function' ? opts.clearDelivery : null
   // One queue and one generation counter per rootId + taskId + kind.
   const queues = new Map()
   const generations = new Map()
   // Children THIS process started and still owns. Deliberately ignorant of the
   // agent tree: "registered here" is the only liveness a spawn decision may use.
   const registry = new Map()
+  // T-261: per rootId|taskId|kind, the failed repair attempt of ONE round
+  // generation. A new generation resets it; a repeated tick inside the backoff
+  // window is a no-op instead of another spawn.
+  const retries = new Map()
+  const retryBaseMs = Number.isFinite(opts.retryBaseMs) ? Math.max(1, Math.floor(opts.retryBaseMs)) : STAGE_RETRY_DEFAULTS.baseMs
+  const retryMaxMs = Number.isFinite(opts.retryMaxMs) ? Math.max(retryBaseMs, Math.floor(opts.retryMaxMs)) : STAGE_RETRY_DEFAULTS.maxMs
+  const retryMaxAttempts = Number.isFinite(opts.retryMaxAttempts) ? Math.max(1, Math.floor(opts.retryMaxAttempts)) : STAGE_RETRY_DEFAULTS.maxAttempts
+  // A child the runtime tree confirmed live stays trusted this long without a
+  // fresh proof; after it, the tree is asked again (a cancelled child never keeps
+  // owning a round just because this process once saw it).
+  const liveConfirmMs = Number.isFinite(opts.liveConfirmMs) ? Math.max(0, Math.floor(opts.liveConfirmMs)) : STAGE_LIVE_CONFIRM_MS
 
   function unavailable() {
     return { ok: false, code: 'agent-runtime-unavailable', message: 'no reviewer/tester runtime is attached' }
@@ -337,6 +447,453 @@ export function createStageCoordinator(options) {
     return found === undefined ? null : found
   }
 
+  // ── T-261: orphan test-round reconciler ────────────────────────────────
+  //
+  // The T-259 lifecycle assumes the reset that opened a round also delivered it.
+  // A crash between the two, a board written by an older plugin, or a tester that
+  // terminated without a verdict leaves the state the incident reported:
+  // `test.status=pending`, no `deliveredTo`, no `waitingReason` — and the UI can
+  // only say "未分配". This reconciler repairs that state on every host sweep:
+  //
+  //   - a recorded child this process can prove live still owns the round;
+  //   - a live child the board lost (a card written by an older process, a reset
+  //     that blanked the record while the child stayed alive) is ADOPTED: the
+  //     delivery is recorded bound to the round's generation, no second child;
+  //   - a live child of an OLDER generation is never adopted: it is marked
+  //     superseded and released, and the round's own generation is delivered;
+  //   - a recorded child that PROVED terminated is removed from the round and the
+  //     round is delivered again;
+  //   - anything the runtime cannot prove is left alone (T-223: an unprovable
+  //     child is never raced) with a readable `awaiting-tester` wait;
+  //   - a failed delivery writes `waitingReason=delivery-failed` with its typed
+  //     code and is retried with a capped exponential backoff, never in a loop.
+  //
+  // The repair NEVER starts a child: repairNow() only records, adopts, releases or
+  // clears. The actual delivery is ensure()'s job, called by reconcile() after the
+  // card's queue turn released the repair — ensure stays the ONE start authority.
+
+  /** Register (or refresh) a child this process can act on. */
+  function registerChild(agentId, fields) {
+    const id = String(agentId)
+    const previous = registry.get(id)
+    const entry = Object.assign(
+      { agentId: id, rootId: '', taskId: '', kind: '', generation: null, registeredAt: clock(), released: false, adopted: false },
+      previous === undefined ? {} : previous,
+      fields === undefined ? {} : fields,
+      { confirmedAt: clock() },
+    )
+    registry.set(id, entry)
+    return entry
+  }
+
+  /** A registered child whose liveness proof is still inside its window. */
+  function registeredRecentlyLive(agentId) {
+    const entry = registry.get(String(agentId))
+    if (entry === undefined || entry.released === true) return false
+    const confirmedAt = Number.isFinite(entry.confirmedAt) ? entry.confirmedAt : entry.registeredAt
+    return Number.isFinite(confirmedAt) && clock() - confirmedAt <= liveConfirmMs
+  }
+
+  function generationOfRegistered(agentId) {
+    const entry = registry.get(String(agentId))
+    if (entry === undefined || Number.isFinite(entry.generation) !== true) return 0
+    return Math.floor(entry.generation)
+  }
+
+  function registrationTimeOf(agentId) {
+    const entry = registry.get(String(agentId))
+    return entry !== undefined && Number.isFinite(entry.registeredAt) ? entry.registeredAt : 0
+  }
+
+  /** The name-attributed rows of ONE card (including activity:'inactive' ones). */
+  async function liveChildrenOf(task, kind) {
+    if (stageService === null || typeof stageService.liveStageChildren !== 'function') {
+      return { rows: null, code: 'agent-tree-unavailable' }
+    }
+    try {
+      const answer = await stageService.liveStageChildren(task, kind)
+      if (isObject(answer) !== true || answer.ok !== true || Array.isArray(answer.rows) !== true) {
+        return { rows: null, code: isObject(answer) && typeof answer.code === 'string' ? answer.code : 'agent-tree-unavailable' }
+      }
+      return { rows: answer.rows }
+    } catch (error) {
+      return { rows: null, code: 'agent-tree-failed' }
+    }
+  }
+
+  function liveRowsOf(answer) {
+    return answer.rows.filter(function (row) {
+      return isObject(row) && row.activity !== 'inactive'
+    })
+  }
+
+  function matchingRowOf(answer, agentId) {
+    const found = answer.rows.filter(function (row) {
+      return isObject(row) && String(row.id) === String(agentId)
+    })[0]
+    return found === undefined ? null : found
+  }
+
+  /** Release one child a repair decided is superseded; never throws. */
+  async function releaseSupersededChild(agentId) {
+    let released = false
+    try {
+      released = (await releaseChild(agentId)) === true
+    } catch (error) {
+      released = false
+    }
+    registry.delete(String(agentId))
+    return released
+  }
+
+  /** Write a marker only when it changes, so a repeated tick stays a pure read. */
+  async function writeWaitingMarker(projectPath, taskId, current, reason, detail) {
+    const existing = isObject(current) && typeof current.waitingReason === 'string' && current.waitingReason !== '' ? current.waitingReason : null
+    if (existing === reason) return false
+    return noteWaitingBestEffort(projectPath, taskId, reason, detail)
+  }
+
+  /**
+   * What this process can PROVE about the child a round recorded:
+   *   live        a handle it owns, a recently tree-confirmed child, or a live row;
+   *   terminated  the handle map says gone, or the catalog carries the child as
+   *               activity:'inactive' (the append-only proof of disposal);
+   *   unknown     nothing answers. Absence from a list is NOT proof — a facade
+   *               that lists only running rows answers absence for a live child
+   *               too, so an unprovable child is never raced with a second one.
+   */
+  async function proveDeliveredChild(rootId, delivered, task, kind) {
+    const handle = handleState(rootId, delivered.id)
+    if (handle === true) {
+      registerChild(delivered.id, { rootId: rootId, taskId: String(task.id), kind: kind, generation: delivered.generation, released: false })
+      return { state: 'live' }
+    }
+    if (handle === null && registeredRecentlyLive(delivered.id)) return { state: 'live' }
+    // Everything else is answered by the catalog when it can be read: a row (the
+    // append-only catalog keeps disposed children as activity:'inactive') outranks
+    // the handle map, which loses a live child's handle across a plugin reload.
+    const answer = await liveChildrenOf(task, kind)
+    if (answer.rows !== null) {
+      const found = matchingRowOf(answer, delivered.id)
+      if (found !== null && found.activity !== 'inactive') {
+        registerChild(delivered.id, { rootId: rootId, taskId: String(task.id), kind: kind, generation: delivered.generation, released: false })
+        return { state: 'live' }
+      }
+      // A row that says inactive, or a handle map that says gone on a root whose
+      // catalog does not carry the child at all: both are disposal proof.
+      if (found !== null || handle === false) return { state: 'terminated', reason: 'delivery-terminated' }
+      // Absence alone is NOT proof: a facade that lists only running rows answers
+      // absence for a live child too. Keep waiting (T-223).
+      return { state: 'unknown', code: 'delivery-unconfirmed' }
+    }
+    if (handle === false) return { state: 'terminated', reason: 'delivery-terminated' }
+    return { state: 'unknown', code: answer.code }
+  }
+
+  /**
+   * One repair turn for an orphan round. Runs under the card's queue and NEVER
+   * starts a child. Answers `deliver:true` when the round has no usable child and
+   * ensure() must deliver one.
+   */
+  async function repairNow(key, kind, task, projectPath, taskId) {
+    if (stageService === null) return unavailable()
+    if (stageService.available === false) return unavailable()
+    const read = await readBoard(projectPath)
+    if (read === null || read === undefined || read.failure !== undefined) {
+      const failed = read === null || read === undefined ? null : read.failure
+      return {
+        ok: false,
+        code: failed !== null && failed !== undefined && typeof failed.code === 'string' ? failed.code : 'board-unreadable',
+        message: 'the board could not be read for ' + taskId,
+        taskId: taskId,
+        kind: kind,
+      }
+    }
+    const current = findTask(read.board, taskId)
+    if (current === null) return { ok: true, action: 'skipped', code: 'unknown-task', deliver: false, taskId: taskId, kind: kind }
+    const openStatus = STAGE_STATUS[kind]
+    if (current.status !== openStatus) return { ok: true, action: 'skipped', code: 'not-in-stage', deliver: false, taskId: taskId, kind: kind }
+    const record = stageRecordOf(current, kind)
+    if (record === null) return { ok: true, action: 'skipped', code: 'no-round', deliver: false, taskId: taskId, kind: kind }
+    if (record.status !== 'pending') return { ok: true, action: 'skipped', code: 'round-resolved', deliver: false, taskId: taskId, kind: kind }
+    const roundGeneration = testGenerationOf(record)
+    const rootId = typeof current.ownerSession === 'string' ? current.ownerSession : ''
+    const superseded = []
+    const delivered = deliveredOf(record)
+    if (delivered !== null) {
+      const proof = await proveDeliveredChild(rootId, delivered, current, kind)
+      if (proof.state === 'live') {
+        if (roundGeneration > 0 && (delivered.generation === null || delivered.generation < roundGeneration)) {
+          // The child is alive but still bound to an older generation: ensure()
+          // re-briefs the SAME child and rebinds its delivery (T-259), never a spawn.
+          return { ok: true, action: 'rebind', deliver: true, agentId: delivered.id, generation: roundGeneration, superseded: superseded, taskId: taskId, kind: kind }
+        }
+        // The round has a confirmed live owner, so a marker an earlier failed
+        // attempt left on the card is stale: it must not keep the row "waiting".
+        if (isObject(current) && (current.waitingReason === 'awaiting-tester' || current.waitingReason === 'delivery-failed')) {
+          await noteWaitingBestEffort(projectPath, taskId, null, null)
+        }
+        return { ok: true, action: 'live', deliver: false, agentId: delivered.id, generation: roundGeneration, superseded: superseded, taskId: taskId, kind: kind }
+      }
+      if (proof.state === 'unknown') {
+        await writeWaitingMarker(
+          projectPath,
+          taskId,
+          current,
+          'awaiting-tester',
+          'the recorded ' + kind + ' (' + delivered.id + ') could not be confirmed (' + String(proof.code === undefined ? 'unknown' : proof.code) + '); nothing was started behind it',
+        )
+        return {
+          ok: true,
+          action: 'needs-reconciliation',
+          deliver: false,
+          agentId: delivered.id,
+          code: proof.code === undefined ? null : proof.code,
+          generation: roundGeneration,
+          superseded: superseded,
+          taskId: taskId,
+          kind: kind,
+        }
+      }
+      // Proved terminated: the record is stale evidence, not the round's owner.
+      if (clearDelivery === null) {
+        await writeWaitingMarker(projectPath, taskId, current, 'awaiting-tester', 'the recorded ' + kind + ' (' + delivered.id + ') terminated but this coordinator cannot clear its delivery')
+        return { ok: true, action: 'needs-reconciliation', deliver: false, code: 'clear-delivery-unwired', generation: roundGeneration, superseded: superseded, taskId: taskId, kind: kind }
+      }
+      let cleared = null
+      try {
+        cleared = await clearDelivery(projectPath, taskId, kind, delivered.id)
+      } catch (error) {
+        cleared = { ok: false, code: 'delivery-clear-failed', message: messageOf(error) }
+      }
+      if (isObject(cleared) !== true || cleared.ok !== true) {
+        const code = isObject(cleared) && typeof cleared.code === 'string' ? cleared.code : 'delivery-clear-failed'
+        if (code === 'delivery-moved' || code === 'stage-round-closed' || code === 'stale-round') {
+          // A newer delivery landed (or the round closed) while the repair ran:
+          // that state wins and there is nothing to repair here.
+          return { ok: true, action: 'skipped', deliver: false, code: code, taskId: taskId, kind: kind }
+        }
+        return {
+          ok: false,
+          code: code,
+          message: isObject(cleared) && typeof cleared.message === 'string' ? cleared.message : 'the terminated delivery could not be cleared',
+          generation: roundGeneration,
+          taskId: taskId,
+          kind: kind,
+        }
+      }
+      registry.delete(delivered.id)
+      superseded.push({ agentId: delivered.id, reason: proof.reason === undefined || proof.reason === null ? 'delivery-terminated' : proof.reason })
+    }
+    // No usable delivery: adopt a live child the board lost, release a child of an
+    // OLDER generation, or hand the round to ensure() when nothing is live.
+    const answer = await liveChildrenOf(current, kind)
+    if (answer.rows === null) {
+      await writeWaitingMarker(
+        projectPath,
+        taskId,
+        current,
+        'awaiting-tester',
+        'no live ' + kind + ' could be listed (' + String(answer.code === undefined ? 'agent-tree-unavailable' : answer.code) + '); the round waits instead of racing a second child',
+      )
+      return { ok: true, action: 'needs-reconciliation', deliver: false, code: answer.code === undefined ? null : answer.code, generation: roundGeneration, superseded: superseded, taskId: taskId, kind: kind }
+    }
+    const adoptable = []
+    for (const row of liveRowsOf(answer)) {
+      const knownGeneration = generationOfRegistered(row.id)
+      if (roundGeneration > 0 && knownGeneration > 0 && knownGeneration < roundGeneration) {
+        const released = await releaseSupersededChild(row.id)
+        superseded.push({ agentId: row.id, reason: 'stale-generation', released: released })
+        continue
+      }
+      adoptable.push(row)
+    }
+    if (adoptable.length > 0) {
+      adoptable.sort(function (left, right) {
+        const byGeneration = generationOfRegistered(right.id) - generationOfRegistered(left.id)
+        return byGeneration !== 0 ? byGeneration : registrationTimeOf(right.id) - registrationTimeOf(left.id)
+      })
+      const chosen = adoptable[0]
+      for (const row of adoptable.slice(1)) {
+        // Two live testers behind one round is the state this task exists to end:
+        // keep ONE (the round generation's own child, else the newest) and release
+        // the rest.
+        const released = await releaseSupersededChild(row.id)
+        superseded.push({ agentId: row.id, reason: 'duplicate-live-tester', released: released })
+      }
+      const knownGeneration = generationOfRegistered(chosen.id)
+      const generation = roundGeneration > 0 ? roundGeneration : knownGeneration > 0 ? knownGeneration : 0
+      const delivery = {
+        id: chosen.id,
+        name: chosen.name,
+        at: new Date(clock()).toISOString(),
+        generation: generation > 0 ? generation : null,
+        roundAt: typeof record.at === 'string' && record.at !== '' ? record.at : null,
+      }
+      let written = null
+      try {
+        written = await recordDelivery(projectPath, taskId, kind, delivery)
+      } catch (error) {
+        written = { ok: false, code: 'delivery-write-failed', message: messageOf(error) }
+      }
+      if (isObject(written) !== true || written.ok !== true) {
+        const code = isObject(written) && typeof written.code === 'string' ? written.code : 'delivery-write-failed'
+        registry.delete(chosen.id)
+        if (code === 'delivery-conflict' || code === 'stale-generation' || code === 'generation-ahead' || code === 'stage-round-closed' || code === 'stale-round') {
+          return { ok: true, action: 'skipped', deliver: false, code: code, generation: generation, superseded: superseded, taskId: taskId, kind: kind }
+        }
+        return {
+          ok: false,
+          code: code,
+          message: isObject(written) && typeof written.message === 'string' ? written.message : 'the adopted delivery could not be recorded',
+          generation: generation,
+          taskId: taskId,
+          kind: kind,
+        }
+      }
+      registerChild(chosen.id, { rootId: rootId, taskId: taskId, kind: kind, generation: generation, released: false, adopted: true })
+      if (roundGeneration === 0 && generation > 0) generations.set(key, generation)
+      await noteWaitingBestEffort(projectPath, taskId, null, null)
+      return {
+        ok: true,
+        action: 'adopted',
+        deliver: false,
+        agentId: chosen.id,
+        name: chosen.name,
+        generation: generation,
+        superseded: superseded,
+        taskId: taskId,
+        kind: kind,
+      }
+    }
+    const pendingGeneration = roundGeneration > 0 ? roundGeneration : generations.get(key) === undefined ? 0 : generations.get(key)
+    await writeWaitingMarker(projectPath, taskId, current, 'awaiting-tester', 'no live ' + kind + ' owns the open ' + kind + ' round; the coordinator will deliver one')
+    return { ok: true, action: 'deliver', deliver: true, generation: pendingGeneration, superseded: superseded, taskId: taskId, kind: kind }
+  }
+
+  function retryEntryOf(key, generation) {
+    const entry = retries.get(key)
+    if (entry === undefined) return null
+    const entryGeneration = Number.isFinite(entry.generation) ? Math.floor(entry.generation) : 0
+    const asked = Number.isFinite(generation) ? Math.floor(generation) : 0
+    return entryGeneration === asked ? entry : null
+  }
+
+  /** Record a failed repair/delivery: typed marker on the card + bounded backoff. */
+  async function recordDeliveryFailure(key, kind, taskId, result, generation, projectPath) {
+    const gen = Number.isFinite(generation) ? Math.floor(generation) : 0
+    const previous = retryEntryOf(key, gen)
+    const attempt = (previous === null ? 0 : previous.attempts) + 1
+    const exhausted = attempt >= retryMaxAttempts
+    const delay = Math.min(retryMaxMs, retryBaseMs * Math.pow(2, Math.max(0, attempt - 1)))
+    const nextAt = exhausted ? Number.POSITIVE_INFINITY : clock() + delay
+    const code = isObject(result) && typeof result.code === 'string' && result.code !== '' ? result.code : 'delivery-failed'
+    const reason = isObject(result) && typeof result.message === 'string' && result.message !== '' ? result.message : 'the ' + kind + ' round could not be delivered'
+    retries.set(key, { attempts: attempt, nextAt: nextAt, code: code, generation: gen, kind: kind })
+    const detail =
+      'the ' + kind + ' round (generation ' + String(gen) + ') could not be delivered: ' + code + ' — ' + reason +
+      ' [attempt ' + String(attempt) + '/' + String(retryMaxAttempts) +
+      (exhausted ? ', retries exhausted; refresh the round or open a new one' : ', next retry after ' + String(delay) + 'ms') + ']'
+    await noteWaitingBestEffort(projectPath, taskId, 'delivery-failed', detail)
+    return {
+      ok: false,
+      action: 'delivery-failed',
+      code: code,
+      message: reason,
+      taskId: taskId,
+      kind: kind,
+      attempt: attempt,
+      attemptsLeft: exhausted ? 0 : retryMaxAttempts - attempt,
+      nextRetryAt: exhausted ? null : new Date(nextAt).toISOString(),
+      generation: gen,
+      detail: detail,
+    }
+  }
+
+  /**
+   * T-261: repair ONE orphan round, then deliver it through ensure() when the
+   * repair left nothing usable.
+   *
+   * Idempotent per round generation: a repaired board (adopted or delivered) is
+   * a no-op on the next tick, a proven-live delivery is not touched, and a failed
+   * delivery is retried only after its backoff — so an N-tick sweep cannot stack
+   * testers or board writes. A new generation resets the backoff, because it is a
+   * new round rather than a retry of the old one.
+   */
+  async function reconcile(kind, task, brief, extra) {
+    if (STAGE_KINDS.indexOf(kind) < 0) {
+      return { ok: false, code: 'invalid-stage-kind', message: 'reconcile needs a stage kind: ' + STAGE_KINDS.join(', ') }
+    }
+    const requested = isObject(extra) ? extra : {}
+    const projectPath = typeof requested.projectPath === 'string' && requested.projectPath !== '' ? requested.projectPath : null
+    const taskId = isObject(task) && task.id !== undefined && task.id !== null && String(task.id) !== '' ? String(task.id) : null
+    if (projectPath === null) return { ok: false, code: 'missing-project', message: 'reconcile needs extra.projectPath to read the authoritative board' }
+    if (taskId === null) return { ok: false, code: 'missing-task-id', message: 'reconcile needs a task with an id' }
+    if (readBoard === null || recordDelivery === null) {
+      return { ok: false, code: 'coordinator-unwired', message: 'the stage coordinator needs readBoard and recordDelivery' }
+    }
+    const key = queueKeyOf(task, kind)
+    const hint = testGenerationOf(stageRecordOf(task, kind))
+    const blocked = retryEntryOf(key, hint)
+    if (blocked !== null && blocked.nextAt > clock()) {
+      const exhausted = blocked.attempts >= retryMaxAttempts
+      return {
+        ok: true,
+        action: exhausted ? 'retry-exhausted' : 'backoff',
+        code: exhausted ? 'retry-exhausted' : 'retry-backoff',
+        deliver: false,
+        taskId: taskId,
+        kind: kind,
+        attempt: blocked.attempts,
+        attemptsLeft: exhausted ? 0 : retryMaxAttempts - blocked.attempts,
+        nextRetryAt: Number.isFinite(blocked.nextAt) ? new Date(blocked.nextAt).toISOString() : null,
+        generation: blocked.generation,
+        message: exhausted
+          ? 'the ' + kind + ' delivery gave up after ' + String(blocked.attempts) + ' attempts; the card keeps its delivery-failed wait'
+          : 'the ' + kind + ' delivery is backing off until ' + String(new Date(blocked.nextAt).toISOString()),
+      }
+    }
+    const repair = await serialise(key, function () {
+      return repairNow(key, kind, task, projectPath, taskId)
+    })
+    if (repair.ok !== true) {
+      return await recordDeliveryFailure(key, kind, taskId, repair, repair.generation === undefined ? hint : repair.generation, projectPath)
+    }
+    if (repair.deliver !== true) {
+      if (repair.action !== 'needs-reconciliation') retries.delete(key)
+      return repair
+    }
+    if (requested.repairOnly === true) {
+      // The caller cannot hand the round a usable candidate (no checkout to test),
+      // so the repair stops after its bookkeeping. The round keeps its
+      // awaiting-tester marker; starting a tester with no candidate would only
+      // produce a child that cannot work.
+      retries.delete(key)
+      return Object.assign({}, repair, {
+        deliver: false,
+        action: 'awaiting-candidate',
+        code: 'no-candidate-checkout',
+        message: 'the round has no candidate checkout to test, so nothing was delivered',
+      })
+    }
+    const delivered = await ensure(kind, task, brief, extra)
+    if (delivered.ok === true) {
+      retries.delete(key)
+      // A repair that marked the round waiting must not leave the marker behind
+      // when the delivery turn found a child anyway (a concurrent delivery it
+      // reused) or found the round closed. A spawn/re-brief already cleared it;
+      // these two answers did not touch the marker.
+      if (delivered.action === 'skipped' || delivered.action === 'reused') {
+        await noteWaitingBestEffort(projectPath, taskId, null, null)
+      }
+      return Object.assign({}, delivered, {
+        superseded: repair.superseded === undefined ? [] : repair.superseded,
+        generation: delivered.generation === undefined || delivered.generation === null ? repair.generation : delivered.generation,
+      })
+    }
+    return await recordDeliveryFailure(key, kind, taskId, delivered, repair.generation, projectPath)
+  }
+
   /**
    * T-259: re-brief the live child a reset KEPT and rebind its delivery to the
    * round's new generation.
@@ -402,6 +959,16 @@ export function createStageCoordinator(options) {
       }
     }
     generations.set(key, roundGeneration)
+    // T-261: the same child is now BOUND to the new generation, so the receipt
+    // must say so — otherwise a later reconcile would read it as a child of an
+    // older generation and release a tester that is doing the current work.
+    registerChild(delivered.id, {
+      rootId: typeof current.ownerSession === 'string' ? current.ownerSession : '',
+      taskId: taskId,
+      kind: kind,
+      generation: roundGeneration,
+      released: false,
+    })
     await noteWaitingBestEffort(projectPath, taskId, null, null)
     return {
       ok: true,
@@ -465,17 +1032,15 @@ export function createStageCoordinator(options) {
       // for a facade that cannot answer at all.
       const handle = handleState(rootId, delivered.id)
       if (handle === true || (handle === null && registeredLive(delivered.id))) {
-        if (registry.has(delivered.id) === false) {
-          registry.set(delivered.id, {
-            agentId: delivered.id,
-            rootId: rootId,
-            taskId: taskId,
-            kind: kind,
-            generation: delivered.generation,
-            registeredAt: clock(),
-            released: false,
-          })
-        }
+        // T-261: refresh the receipt so a later reconcile trusts this proof for
+        // its window instead of paying for the agent tree again.
+        registerChild(delivered.id, {
+          rootId: rootId,
+          taskId: taskId,
+          kind: kind,
+          generation: delivered.generation,
+          released: false,
+        })
         // T-259: the round moved to a newer generation while this child stayed
         // alive. A reset deliberately KEEPS a live child's delivery instead of
         // blanking it, so the SAME child is re-briefed for the new candidate —
@@ -565,8 +1130,7 @@ export function createStageCoordinator(options) {
       return { ok: false, code: 'spawn-failed', message: 'the ' + kind + ' service answered ok without a child id for ' + taskId, taskId: taskId, kind: kind }
     }
     const name = typeof started.name === 'string' && started.name !== '' ? started.name : null
-    registry.set(agentId, {
-      agentId: agentId,
+    registerChild(agentId, {
       rootId: typeof current.ownerSession === 'string' ? current.ownerSession : '',
       taskId: taskId,
       kind: kind,
@@ -698,5 +1262,5 @@ export function createStageCoordinator(options) {
     return { ok: true, agentId: delivered.id, name: delivered.name, live: live, generation: generation, deliveredGeneration: delivered.generation }
   }
 
-  return { ensure: ensure, probe: probe }
+  return { ensure: ensure, probe: probe, reconcile: reconcile }
 }
