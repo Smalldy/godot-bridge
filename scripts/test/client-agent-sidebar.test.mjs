@@ -1337,7 +1337,7 @@ guideDispose()
     },
     {
       id: 'T-MERGE',
-      title: 'merging',
+      title: 'merging (legacy, no delivery)',
       status: 'testing',
       phase: 'merge',
       assignee: { name: 'worker-x', session: 'session-worker' },
@@ -1346,10 +1346,27 @@ guideDispose()
       merge: { status: 'open' },
       ownerSession: 'session-root',
     },
+    // The REAL post-passTest shape: passTest keeps the delivery, so the row has a
+    // session AND the round is in the merge phase.
+    {
+      id: 'T-MERGE-LIVE',
+      title: 'merging (passTest keeps the tester)',
+      status: 'testing',
+      phase: 'merge',
+      assignee: { name: 'worker-x', session: 'session-worker' },
+      review: { status: 'approved' },
+      test: { status: 'passed', deliveredTo: { name: 'tester-t-passed', id: 'session-tester-passed' } },
+      merge: { status: 'open' },
+      ownerSession: 'session-root',
+    },
   ]
   const waitRows = sidebar.stageSessionsOf(orphanCards[0])
   assert.equal(waitRows[2].state, 'waiting-tester', 'the test row carries the recorded wait')
-  assert.equal(waitRows[0].state, null, 'a row with a session keeps its agent instead of a state')
+  assert.equal(waitRows[0].state, null, 'the develop row has no test state')
+  const passedRows = sidebar.stageSessionsOf(orphanCards[3])
+  assert.equal(passedRows[2].session, 'session-tester-passed', 'passTest keeps the tester session')
+  assert.equal(passedRows[2].state, 'merging', 'the common passed+open shape carries the merge state')
+  assert.equal(sidebar.stageStateOf({ id: 'T-1', status: 'done', test: { status: 'passed' }, merge: { status: 'open' } }, 'test'), null, 'a closed card keeps no stage state')
 
   const previous = storeSnapshot
   storeSnapshot = { tasks: orphanCards, agentTree: { available: true, root: null, members: [], count: 0, error: null }, activityEvents: null }
@@ -1389,6 +1406,24 @@ guideDispose()
     assert.equal(mergePill.props['data-agent-stage-round'], 'passed')
     assert.equal(mergePill.props['data-status'], 'passed')
     assert.equal(stageButtonOf(view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-MERGE') }), 'test').props.disabled, true)
+
+    // The COMMON merging card: the tester's deliveredTo is still recorded, so the
+    // row keeps the agent's name and the pill says 合并中 (the state is not swallowed
+    // by the presence of a session).
+    const passedBody = view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-MERGE-LIVE') })
+    const passedRow = stageRowOf(passedBody, 'test')
+    assert.equal(passedRow.props['data-agent-stage-state'], 'merging')
+    assert.equal(passedRow.props['data-agent-stage-has-session'], 'true')
+    assert.equal(passedRow.props['data-agent-stage-session'], 'session-tester-passed')
+    assert.ok(JSON.stringify(passedRow).includes('tester-t-passed'), 'the recorded tester stays the row name')
+    const passedPill = findNode(passedRow, (node) => node.props !== undefined && node.props['data-agent-stage-state-pill'] !== undefined)
+    assert.ok(passedPill !== null, 'the merging state reaches the pill')
+    assert.equal(passedPill.props['data-agent-stage-state-pill'], 'merging')
+    assert.equal(passedPill.props['data-status'], 'testing')
+    assert.equal(passedPill.props.children, '合并中')
+    const passedButton = stageButtonOf(passedBody, 'test')
+    assert.equal(passedButton.props.disabled, false, 'a real session keeps the open action usable')
+    assert.equal(passedButton.props['data-agent-session'], 'session-tester-passed')
 
     // The develop/review rows keep the plain not-assigned vocabulary.
     const plainBody = view.Body({ sessionId: HOST_SESSION, useTabInfo: tabInfoWith('T-WAIT') })

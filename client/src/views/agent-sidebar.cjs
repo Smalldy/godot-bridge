@@ -91,12 +91,14 @@
  *
  *   - a TEST round waiting for its tester (`waitingReason='awaiting-tester'`), a
  *     failed delivery (`delivery-failed`), and a PASSED round waiting for the
- *     merge worker now render as those states instead of a blanket "未分配". The
- *     row keeps the stage label and shows the ROUND's status in its pill, so the
- *     delivery state and the test state stay distinguishable;
+ *     merge worker now render as those states instead of a blanket "未分配";
+ *   - a row WITHOUT a session shows the state in the name slot (no id is minted)
+ *     and the round's status in the pill. A row WITH a real session keeps the
+ *     agent's name — which is the normal shape for a passed round, because the
+ *     tester's deliveredTo stays — and puts the state in the pill ("合并中",
+ *     "等待测试", "投递失败"). Both shapes are tested;
  *   - the "open conversation" action still requires a REAL recorded session: a
- *     state row has no id to open, no session is minted, and the button stays
- *     disabled with the state's explanation.
+ *     no-session state row has no id to open and keeps the button disabled.
  *
  * T-227 — a tab follows the board by itself:
  *
@@ -404,9 +406,10 @@ const AGENT_STAGE_ROWS = [
 // collapsing "waiting for a tester", "the delivery failed" and "the merge worker
 // owns it" into one grey word.
 const AGENT_STAGE_STATES = {
-	'waiting-tester': { labelKey: 'agentStageWaitingTester', hintKey: 'agentStageWaitingTesterHint' },
-	'delivery-failed': { labelKey: 'agentStageDeliveryFailed', hintKey: 'agentStageDeliveryFailedHint' },
-	merging: { labelKey: 'agentStageMerging', hintKey: 'agentStageMergingHint' },
+	// tone: the panel status-pill token the pill uses when this state is shown.
+	'waiting-tester': { labelKey: 'agentStageWaitingTester', hintKey: 'agentStageWaitingTesterHint', tone: 'pending' },
+	'delivery-failed': { labelKey: 'agentStageDeliveryFailed', hintKey: 'agentStageDeliveryFailedHint', tone: 'failed' },
+	merging: { labelKey: 'agentStageMerging', hintKey: 'agentStageMergingHint', tone: 'testing' },
 }
 
 /**
@@ -424,6 +427,9 @@ const AGENT_STAGE_STATES = {
  */
 function stageStateOf(task, stage) {
 	if (isRecord(task) !== true || stage !== 'test') return null
+	// Only a card IN testing has a live test round; a done/blocked card keeps the
+	// historical agent identity its rows always showed.
+	if (textOf(task.status) !== 'testing') return null
 	const waiting = textOf(task.waitingReason)
 	if (waiting === 'awaiting-tester') return 'waiting-tester'
 	if (waiting === 'delivery-failed') return 'delivery-failed'
@@ -443,9 +449,10 @@ function stageSessionsOf(task) {
 			else if (row.stage === 'review') session = reviewSessionOf(card)
 			else session = testSessionOf(card)
 		}
-		// A row WITH a session keeps rendering its agent; a state only replaces the
-		// "not assigned" placeholder.
-		return { stage: row.stage, labelKey: row.labelKey, session: session, state: session === null ? stageStateOf(card, row.stage) : null }
+		// The state is carried for EVERY row; the renderer decides where it goes: the
+		// name slot when there is no session (replacing "not assigned"), the pill when
+		// a real session already names the agent (a passed round keeps its tester).
+		return { stage: row.stage, labelKey: row.labelKey, session: session, state: stageStateOf(card, row.stage) }
 	})
 }
 
@@ -1144,7 +1151,7 @@ function createAgentSidebar(deps) {
 			// ("waiting for a tester" / "delivery failed" / "merging") instead of a
 			// blanket "not assigned". The pill then shows the ROUND's own status, so
 			// the row carries the delivery state and the test state, not one word.
-			const state = hasSession ? null : row.state === undefined || row.state === null ? null : row.state
+			const state = row.state === undefined || row.state === null ? null : row.state
 			const stateCopy = state !== null && AGENT_STAGE_STATES[state] !== undefined ? AGENT_STAGE_STATES[state] : null
 			const testRecord = isRecord(card) && isRecord(card.test) ? card.test : null
 			const roundStatus = testRecord !== null && typeof testRecord.status === 'string' && testRecord.status !== '' ? testRecord.status : 'pending'
@@ -1188,17 +1195,30 @@ function createAgentSidebar(deps) {
 						)
 						: h('span', { key: 'name', className: 'gbt-agenttabstagename gbt-agenttabstagenone', title: t('agentStageNoSessionHint') }, t('agentStageNoSession')),
 				hasSession
-					? h(
-						'span',
-						{
-							key: 'status',
-							className: 'gbt-pill',
-							'data-status': stageInfo.statusPill,
-							'data-agent-stage-status': stageInfo.status,
-							title: stageInfo.status === 'history' ? t('agentHistoryHint') : undefined,
-						},
-						t(stageInfo.statusLabelKey),
-					)
+					? stateCopy !== null
+						? h(
+							'span',
+							{
+								key: 'status',
+								className: 'gbt-pill',
+								'data-status': stateCopy.tone,
+								'data-agent-stage-status': state,
+								'data-agent-stage-state-pill': state,
+								title: t(stateCopy.hintKey),
+							},
+							t(stateCopy.labelKey),
+						)
+						: h(
+							'span',
+							{
+								key: 'status',
+								className: 'gbt-pill',
+								'data-status': stageInfo.statusPill,
+								'data-agent-stage-status': stageInfo.status,
+								title: stageInfo.status === 'history' ? t('agentHistoryHint') : undefined,
+							},
+							t(stageInfo.statusLabelKey),
+						)
 					: stateCopy !== null
 						? h(
 							'span',

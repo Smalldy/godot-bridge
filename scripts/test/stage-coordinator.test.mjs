@@ -1351,6 +1351,48 @@ const orphanAgents = function () {
   rig.scheduler.dispose()
 }
 
+{
+  // T-261 review round 2 (blocking): a sweep that JOINS an in-flight orphan flight
+  // must not start a child for a card the flight examined but refused to race. The
+  // leader leaves the card pending with no delivery + awaiting-tester; the joiner's
+  // recoverWaiting used to start a tester behind the live child.
+  const taskAgents = orphanAgents()
+  taskAgents.live.add('tester-T-970-1')
+  let releaseFirstRead = null
+  let reads = 0
+  taskAgents.listFor = function () {
+    reads += 1
+    if (reads === 1) {
+      return new Promise(function (_resolve, reject) {
+        releaseFirstRead = function () {
+          reject(new Error('catalog unavailable'))
+        }
+      })
+    }
+    return Promise.reject(new Error('catalog unavailable'))
+  }
+  taskAgents.listAgentsFor = taskAgents.listFor
+  const rig = seededRig({ tasks: [testingCard('T-970')], taskAgents })
+  const first = rig.api.autoMergePending(PROJECT)
+  const second = rig.api.autoMergePending(PROJECT)
+  // Both sweeps reach the orphan pass; the first holds the catalog read and the
+  // second joins its flight. Releasing then makes the read fail ("cannot tell").
+  await new Promise(function (resolve) { setTimeout(resolve, 30) })
+  assert.equal(typeof releaseFirstRead, 'function', 'the first sweep never reached the catalog read')
+  releaseFirstRead()
+  const sweeps = await Promise.all([first, second])
+  const after = rawCard(rig, 'T-970')
+  check('T-261 a sweep joining an orphan flight never starts a child the flight left waiting', () => {
+    assert.equal(sweeps.every(function (sweep) { return sweep.ok === true }), true, JSON.stringify(sweeps).slice(0, 900))
+    assert.equal(reads, 1, 'the second sweep did not join the first flight (catalog reads: ' + String(reads) + ')')
+    assert.equal(taskAgents.calls.filter(function (call) { return call.kind === 'startTester' }).length, 0, 'the joining sweep started a second tester')
+    assert.equal(after.test.deliveredTo, null, 'the joining sweep recorded a tester')
+    assert.equal(after.waitingReason, 'awaiting-tester')
+    assert.equal(taskAgents.live.has('tester-T-970-1'), true, 'the existing live child was touched')
+  })
+  rig.scheduler.dispose()
+}
+
 const failed = checks.filter(function (row) { return !row.ok })
 for (const row of checks) {
   console.log((row.ok ? 'PASS' : 'FAIL') + '  ' + row.name + (row.ok ? '' : '\n  ' + String(row.error && row.error.stack ? row.error.stack : row.error)))

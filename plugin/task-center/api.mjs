@@ -8304,19 +8304,23 @@ export function createApi(ctx, options) {
   const orphanReconcileFlights = new Map()
   async function reconcileOrphanTestRounds(projectPath, startedThisSweep) {
     if (stageCoordinator === null || typeof stageCoordinator.reconcile !== 'function') {
-      return { ok: true, recovered: [], failed: [], superseded: [], skipped: true, code: 'agent-runtime-unavailable' }
+      return { ok: true, recovered: [], failed: [], superseded: [], touched: [], skipped: true, code: 'agent-runtime-unavailable' }
     }
     if (typeof projectPath !== 'string' || projectPath === '') {
-      return { ok: false, code: 'missing-project', message: 'the orphan reconciler needs a project', recovered: [], failed: [], superseded: [] }
+      return { ok: false, code: 'missing-project', message: 'the orphan reconciler needs a project', recovered: [], failed: [], superseded: [], touched: [] }
     }
     const flightKey = String(projectPath)
-    // A card this pass touched is marked in the caller's sweep set, so the later
-    // recoverWaiting pass — and any sweep that only JOINED this flight — cannot
-    // start a second child for the same card.
+    // Every card this pass EXAMINED — not only the healed/failed ones — is marked
+    // in the caller's sweep set. A sweep that merely JOINED the flight must skip
+    // those cards in its own recoverWaiting pass as well: the leader may have left
+    // a card pending with no delivery and a live child it refused to race
+    // (needs-reconciliation), and that is exactly the card a second ensure() would
+    // double-spawn behind (T-261 review round 2).
     function seedSweep(shared, target) {
       if (target === undefined || target === null || shared === null || shared === undefined) return
       for (const entry of Array.isArray(shared.recovered) ? shared.recovered : []) target.add(String(entry.id))
       for (const entry of Array.isArray(shared.failed) ? shared.failed : []) target.add(String(entry.id))
+      for (const id of Array.isArray(shared.touched) ? shared.touched : []) target.add(String(id))
     }
     const inFlight = orphanReconcileFlights.get(flightKey)
     if (inFlight !== undefined) {
@@ -8327,13 +8331,14 @@ export function createApi(ctx, options) {
     const run = (async function () {
       const read = await readBoardOrFail(projectPath)
       if (read.failed !== undefined) {
-        return { ok: false, code: read.failed.code, message: read.failed.message, recovered: [], failed: [], superseded: [] }
+        return { ok: false, code: read.failed.code, message: read.failed.message, recovered: [], failed: [], superseded: [], touched: [] }
       }
       const board = read.board
       const running = startedThisSweep === undefined || startedThisSweep === null ? null : startedThisSweep
       const recovered = []
       const failed = []
       const superseded = []
+      const touched = []
       for (const task of board.tasks) {
         const orphan = orphanTestRoundOf(task)
         if (orphan === null) continue
@@ -8343,6 +8348,10 @@ export function createApi(ctx, options) {
           if (running.has(id)) continue
           running.add(id)
         }
+        // Record the card even when the reconcile answers live / backoff /
+        // needs-reconciliation / skipped: a sweep joining this flight must not let
+        // its own recoverWaiting start a child for a round this pass examined.
+        touched.push(id)
         const candidate = candidateOf(projectPath, board, task)
         const cwd = stageCwdFor(candidate)
         const extra = Object.assign({ projectPath: projectPath }, cwd === null ? {} : cwd)
@@ -8390,7 +8399,7 @@ export function createApi(ctx, options) {
           failed.push({ id: id, code: result.code, message: result.message, attempt: result.attempt === undefined ? null : result.attempt })
         }
       }
-      return { ok: true, recovered: recovered, failed: failed, superseded: superseded }
+      return { ok: true, recovered: recovered, failed: failed, superseded: superseded, touched: touched }
     })()
     orphanReconcileFlights.set(flightKey, run)
     let result = null
