@@ -98,6 +98,8 @@ function createRig(options) {
   const board = opts.board === undefined ? boardWith() : opts.board
   const service = opts.service === undefined ? createStageService(opts.events === undefined ? {} : { events: opts.events }) : opts.service
   const deliveries = []
+  const sent = []
+  const waits = []
   const events = opts.events === undefined ? null : opts.events
   const coordinator = createStageCoordinator({
     stageService: service,
@@ -105,20 +107,38 @@ function createRig(options) {
       if (events !== null) events.push('read')
       return { board }
     },
-    recordDelivery: async function (projectPath, taskId, kind, delivery) {
-      if (events !== null) events.push('deliver')
-      deliveries.push({ projectPath, taskId, kind, delivery })
-      const applied = applyStageDelivery(board, taskId, kind, delivery)
-      if (applied.ok !== true) return applied
-      board.tasks = applied.board.tasks
-      return { ok: true }
+    recordDelivery:
+      opts.recordDelivery === undefined
+        ? async function (projectPath, taskId, kind, delivery) {
+            if (events !== null) events.push('deliver')
+            deliveries.push({ projectPath, taskId, kind, delivery })
+            const applied = applyStageDelivery(board, taskId, kind, delivery)
+            if (applied.ok !== true) return applied
+            board.tasks = applied.board.tasks
+            return { ok: true }
+          }
+        : async function (projectPath, taskId, kind, delivery) {
+            deliveries.push({ projectPath, taskId, kind, delivery })
+            return opts.recordDelivery(projectPath, taskId, kind, delivery)
+          },
+    // T-259: the two seams a reset needs. A send is recorded so a test can prove
+    // the SAME child was re-briefed and never replaced.
+    sendBrief:
+      opts.sendBrief === undefined
+        ? async function (task, kind, agentId, brief) {
+            sent.push({ taskId: String(task.id), kind: kind, agentId: agentId, brief: brief })
+            return opts.sendFails === true ? { ok: false, code: 'send-failed', message: 'the child refused the brief' } : { ok: true }
+          }
+        : opts.sendBrief,
+    noteWaiting: async function (projectPath, taskId, reason, detail) {
+      waits.push({ taskId: String(taskId), reason: reason, detail: detail })
     },
     localHandle: opts.localHandle === undefined ? function () { return null } : opts.localHandle,
     clock: function () {
       return AT
     },
   })
-  return { coordinator, board, service, deliveries }
+  return { coordinator, board, service, deliveries, sent, waits }
 }
 
 function startCount(service) {
@@ -194,6 +214,57 @@ await check('the delivery generation survives the board normaliser (durable acro
   assert.equal(Object.prototype.hasOwnProperty.call(normaliseDeliveredTo({ name: 'legacy', id: 'agent-old', at: ROUND_AT }), 'generation'), false)
 })
 
+// ── T-259: the delivery is BOUND to the round's durable generation ──────────
+await check('a delivery from an older generation than the round is refused', () => {
+  const refusal = deliveryRefusal(
+    { status: 'pending', at: ROUND_AT, generation: 2, deliveredTo: null },
+    { id: 'old', generation: 1, roundAt: ROUND_AT },
+  )
+  assert.ok(refusal !== null)
+  assert.equal(refusal.code, 'stale-generation')
+})
+
+await check('a delivery from a FUTURE generation is refused instead of landing early', () => {
+  const refusal = deliveryRefusal(
+    { status: 'pending', at: ROUND_AT, generation: 2, deliveredTo: null },
+    { id: 'ahead', generation: 3, roundAt: ROUND_AT },
+  )
+  assert.ok(refusal !== null)
+  assert.equal(refusal.code, 'generation-ahead')
+})
+
+await check('a delivery bound to the round generation lands', () => {
+  assert.equal(deliveryRefusal({ status: 'pending', at: ROUND_AT, generation: 2, deliveredTo: null }, { id: 'tester-1', generation: 2, roundAt: ROUND_AT }), null)
+})
+
+await check('a live tester rebound to the new generation keeps the round', () => {
+  const kept = { status: 'pending', at: ROUND_AT, generation: 3, deliveredTo: { id: 'tester-live', generation: 2 } }
+  // The reset kept the delivery; the same child is re-briefed under generation 3.
+  assert.equal(deliveryRefusal(kept, { id: 'tester-live', generation: 3, roundAt: ROUND_AT }), null)
+  // A second child for the SAME round generation is still refused.
+  const owned = { status: 'pending', at: ROUND_AT, generation: 3, deliveredTo: { id: 'tester-live', generation: 3 } }
+  const conflict = deliveryRefusal(owned, { id: 'tester-second', generation: 3, roundAt: ROUND_AT })
+  assert.ok(conflict !== null)
+  assert.equal(conflict.code, 'delivery-conflict')
+})
+
+await check('a stale delivery is replaceable by the round generation child', () => {
+  const round = { status: 'pending', at: ROUND_AT, generation: 3, deliveredTo: { id: 'tester-dead', generation: 2 } }
+  // The reset kept a live child's delivery; that child is gone and a new child
+  // takes the round's own generation.
+  assert.equal(deliveryRefusal(round, { id: 'tester-fresh', generation: 3, roundAt: ROUND_AT }), null)
+})
+
+await check('applyStageDelivery refuses an old generation on a generated round', () => {
+  const board = testerBoard({ test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 2, deliveredTo: null } })
+  const refused = applyStageDelivery(board, 'T-1', 'tester', { id: 'tester-old', generation: 1, roundAt: ROUND_AT })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.code, 'stale-generation')
+  const accepted = applyStageDelivery(board, 'T-1', 'tester', { id: 'tester-new', generation: 2, roundAt: ROUND_AT })
+  assert.equal(accepted.ok, true)
+  assert.equal(deliveredOf(accepted.board.tasks[0].test).generation, 2)
+})
+
 // ── concurrent ensure: ONE spawn, the second reuses it ──────────────────────
 await check('two concurrent ensures spawn exactly one reviewer; the second reuses it', async () => {
   const rig = createRig({})
@@ -242,6 +313,120 @@ await check('a sequential second ensure reuses the registered child without touc
   assert.equal(second.action, 'reused')
   assert.equal(startCount(rig.service), 1)
   assert.equal(rig.service.calls.filter(function (call) { return call.kind === 'release' }).length, 0, 'reuse disposed a child')
+})
+
+// ── T-259: a reset that KEPT the delivery re-briefs the live child ──────────
+await check('a live tester from the previous generation is re-briefed, never replaced', async () => {
+  const board = testerBoard({
+    test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 2, deliveredTo: { name: 'tester-t-T-1', id: 'tester-live', at: ROUND_AT, generation: 1 } },
+  })
+  const rig = createRig({ board, localHandle: function (rootId, agentId) { return agentId === 'tester-live' ? true : null } })
+  const result = await rig.coordinator.ensure('tester', taskOf(rig.board), 'retest brief for the rebuilt candidate', ensureOpts)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.action, 'reused')
+  assert.equal(result.resent, true)
+  assert.equal(result.agentId, 'tester-live')
+  assert.equal(result.generation, 2)
+  assert.equal(startCount(rig.service), 0, 'a second tester was started: ' + JSON.stringify(rig.service.calls))
+  assert.equal(rig.service.calls.filter(function (call) { return call.kind === 'release' }).length, 0, 'the live tester was disposed')
+  assert.equal(rig.sent.length, 1, 'the live tester was not re-briefed')
+  assert.equal(rig.sent[0].agentId, 'tester-live')
+  assert.match(rig.sent[0].brief, /retest brief/)
+  const delivered = deliveredOf(taskOf(rig.board).test)
+  assert.equal(delivered.id, 'tester-live', 'the delivery was replaced instead of rebound')
+  assert.equal(delivered.generation, 2, 'the delivery was not rebound to the round generation')
+  assert.equal(rig.deliveries.length, 1)
+  assert.equal(rig.deliveries[0].delivery.generation, 2)
+})
+
+await check('a re-briefed tester is not re-briefed twice for the same generation', async () => {
+  const board = testerBoard({
+    test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 2, deliveredTo: { name: 'tester-t-T-1', id: 'tester-live', at: ROUND_AT, generation: 1 } },
+  })
+  const rig = createRig({ board, localHandle: function (rootId, agentId) { return agentId === 'tester-live' ? true : null } })
+  const first = await rig.coordinator.ensure('tester', taskOf(rig.board), 'retest brief', ensureOpts)
+  const second = await rig.coordinator.ensure('tester', taskOf(rig.board), 'retest brief', ensureOpts)
+  assert.equal(first.resent, true)
+  assert.equal(second.action, 'reused')
+  assert.equal(second.resent, false, 'the same generation re-briefed the child again')
+  assert.equal(rig.sent.length, 1, 'the live tester was briefed twice for one generation')
+  assert.equal(startCount(rig.service), 0)
+})
+
+await check('a round with no delivery spawns a tester BOUND to the round generation', async () => {
+  const board = testerBoard({ test: { status: 'pending', attempt: 3, at: ROUND_AT, generation: 7, deliveredTo: null } })
+  const rig = createRig({ board })
+  const result = await rig.coordinator.ensure('tester', taskOf(rig.board), 'test brief', ensureOpts)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.action, 'spawned')
+  assert.equal(result.generation, 7, 'the spawn used an in-memory counter instead of the round generation')
+  const delivered = deliveredOf(taskOf(rig.board).test)
+  assert.equal(delivered.generation, 7)
+  assert.equal(delivered.id, result.agentId)
+  // The successful delivery clears the round's own waiting marker.
+  assert.deepEqual(rig.waits[rig.waits.length - 1], { taskId: 'T-1', reason: null, detail: null })
+})
+
+await check('a live tester that cannot be re-briefed keeps the round and marks awaiting-tester', async () => {
+  const board = testerBoard({
+    test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 2, deliveredTo: { name: 'tester-t-T-1', id: 'tester-live', at: ROUND_AT, generation: 1 } },
+  })
+  const rig = createRig({ board, sendFails: true, localHandle: function (rootId, agentId) { return agentId === 'tester-live' ? true : null } })
+  const result = await rig.coordinator.ensure('tester', taskOf(rig.board), 'retest brief', ensureOpts)
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'send-failed')
+  assert.equal(startCount(rig.service), 0, 'a tester was started although the live child still owns the round')
+  assert.equal(deliveredOf(taskOf(rig.board).test).generation, 1, 'a failed re-brief rewrote the delivery')
+  assert.equal(rig.waits[rig.waits.length - 1].reason, 'awaiting-tester')
+})
+
+await check('a delivery refused because the round moved disposes the child and marks awaiting-tester', async () => {
+  const board = testerBoard({ test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 2, deliveredTo: null } })
+  const service = createStageService({
+    duringSpawn: async function () {
+      // Another writer reset the round to a newer generation while the child started.
+      board.tasks[0].test = Object.assign({}, board.tasks[0].test, { generation: 3 })
+    },
+  })
+  const rig = createRig({ board, service })
+  const result = await rig.coordinator.ensure('tester', taskOf(rig.board), 'test brief', ensureOpts)
+  assert.equal(result.ok, false, JSON.stringify(result))
+  assert.equal(result.code, 'stale-generation')
+  assert.equal(result.released, true)
+  assert.equal(rig.service.live.has(result.agentId), false, 'the refused child is still live')
+  assert.equal(deliveredOf(taskOf(rig.board).test), null)
+  assert.equal(rig.waits[rig.waits.length - 1].reason, 'awaiting-tester')
+})
+
+await check('an unconfirmed delivery from an older generation does not wedge the round', async () => {
+  const board = testerBoard({
+    test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 3, deliveredTo: { name: 'tester-old', id: 'tester-dead', at: ROUND_AT, generation: 2 } },
+  })
+  const rig = createRig({ board, localHandle: function () { return false } })
+  const result = await rig.coordinator.ensure('tester', taskOf(rig.board), 'test brief', ensureOpts)
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.action, 'spawned', 'the round waited forever for a child that cannot own its generation')
+  assert.equal(result.generation, 3)
+  const delivered = deliveredOf(taskOf(rig.board).test)
+  assert.equal(delivered.id, result.agentId)
+  assert.equal(delivered.generation, 3)
+})
+
+await check('probe reports live / gone / cannot-tell for a delivered tester', () => {
+  for (const pair of [[true, true], [false, false], [null, null]]) {
+    const board = testerBoard({
+      test: { status: 'pending', attempt: 2, at: ROUND_AT, generation: 4, deliveredTo: { name: 'tester-t-T-1', id: 'tester-live', at: ROUND_AT, generation: 3 } },
+    })
+    const rig = createRig({ board, localHandle: function () { return pair[0] } })
+    const probed = rig.coordinator.probe('tester', taskOf(rig.board))
+    assert.equal(probed.agentId, 'tester-live')
+    assert.equal(probed.live, pair[1], 'handle answer ' + String(pair[0]) + ' was reported as ' + String(probed.live))
+    assert.equal(probed.generation, 4)
+    assert.equal(probed.deliveredGeneration, 3)
+  }
+  const empty = createRig({ board: testerBoard({ test: { status: 'pending', attempt: 1, at: ROUND_AT, generation: 2, deliveredTo: null } }) })
+  assert.equal(empty.coordinator.probe('tester', taskOf(empty.board)).agentId, null)
+  assert.equal(empty.coordinator.probe('tester', taskOf(empty.board)).live, false)
 })
 
 // ── a verdict/closed round never spawns ─────────────────────────────────────

@@ -1372,6 +1372,243 @@ function createSweepRig(options) {
   }
 }
 
+// ── T-259: the test round's durable generation, and the delivery bound to it ──
+//
+// The incident this closes: a drift retest reset the test round by throwing the
+// delivery away, the generation only lived in the coordinator's process memory,
+// and a late delivery (or a live old tester) could meet a newer round — the card
+// ended "deliveredTo null + live tester" or "new round + old delivery".
+//
+// These checks drive the real sweep and prove the four outcomes the design
+// promises: a LIVE tester is reused and re-briefed (never a second one), a
+// tester that is gone leaves the round waiting with 'awaiting-tester' until the
+// coordinator delivers, the generation strictly increases across drifts, and a
+// concurrent ensure still produces ONE delivery bound to the round generation.
+{
+  const PASS_RECORD = {
+    probes: [{ id: 'probe-a', command: 'node --test scripts/a.test.mjs', exitCode: 0, tail: 'PASS 12/12' }],
+  }
+
+  /** A testing card whose test round already carries a durable generation. */
+  function generatedTestedCard(id, overrides) {
+    const stamp = '2026-11-20T00:00:00.000Z'
+    return Object.assign(
+      {
+        id: id,
+        title: 'generation card ' + id,
+        status: 'testing',
+        kind: 'dev',
+        target: 'main',
+        base: HEX('c'),
+        branch: 'task/' + id + '-1',
+        commit: HEX('b'),
+        worktree: join(PROJECT, '.worktrees', id + '-1'),
+        ownerSession: 'session-lead',
+        writeFiles: [],
+        verify: { command: 'npm test', timeoutMs: 5000 },
+        verification: { probes: [{ id: 'probe-a', command: 'node --test scripts/a.test.mjs' }] },
+        review: { status: 'approved', attempt: 1 },
+        test: { status: 'pending', attempt: 1, at: stamp, generation: 1, deliveredTo: { name: 'tester-' + id, id: 'tester-' + id, at: stamp, generation: 1 } },
+        merge: { status: 'open', base: HEX('c'), head: HEX('b'), target: 'main', mergeCommit: HEX('b'), actualFiles: [] },
+        history: [],
+        createdAt: stamp,
+        updatedAt: stamp,
+      },
+      overrides === undefined ? {} : overrides,
+    )
+  }
+
+  /**
+   * The fake facade with per-root handles, so the coordinator's probe can PROVE
+   * a child is live through exactly the seam production uses (handleFor).
+   */
+  function withHandles(agents) {
+    agents.taskAgentsFor = function () {
+      return {
+        handleFor: function (agentId) {
+          return agents.live.has(String(agentId)) ? { id: String(agentId) } : null
+        },
+        releaseTask: function (task, releaseOptions) {
+          return agents.releaseTask(task, releaseOptions)
+        },
+      }
+    }
+    return agents
+  }
+
+  function testerStartsOf(agents, id) {
+    return agents.calls.filter((call) => call.kind === 'startTester' && call.taskId === id)
+  }
+
+  function sendsTo(agents, agentId) {
+    return agents.calls.filter((call) => call.kind === 'send' && call.agentId === agentId)
+  }
+
+  function performOn(rigInstance, agentId, name, action, payload) {
+    return rigInstance.api.perform(action, payload, { projectPath: PROJECT, by: '@' + name, role: 'agent', agent: { id: agentId, name: name } })
+  }
+
+  /** The merger every T-259 case drives: the target moved under the candidate. */
+  function driftedMerger() {
+    const calls = []
+    return {
+      calls: calls,
+      async createCandidate(task) {
+        calls.push({ kind: 'createCandidate', id: String(task.id) })
+        return { ok: true, path: join(PROJECT, '.worktrees', 'test-' + String(task.id)), base: HEX('c'), head: 'rebuilt-' + String(task.id), target: 'main', actualFiles: [] }
+      },
+      async mergeCandidate(task) {
+        calls.push({ kind: 'mergeCandidate', id: String(task.id) })
+        return { ok: true, status: 'stale' }
+      },
+      async discardCandidate(task) {
+        calls.push({ kind: 'discardCandidate', id: String(task.id) })
+        return { ok: true }
+      },
+    }
+  }
+
+  // A. a LIVE tester is reused and re-briefed — the generation moves, the child
+  //    does not, and no second tester is ever started.
+  {
+    const taskAgents = withHandles(createFakeTaskAgents({ live: ['tester-T-960'] }))
+    const merger = driftedMerger()
+    const rig = createSweepRig({ taskAgents: taskAgents, merger: merger, cards: [generatedTestedCard('T-960')] })
+    const passed = await performOn(rig, 'tester-T-960', 'tester-live', 'passTest', Object.assign({ id: 'T-960' }, PASS_RECORD))
+    assert.equal(passed.ok, true, JSON.stringify(passed).slice(0, 900))
+    // Production queues the verdict's self-release; its turn may still be
+    // finishing when the merge worker runs. Model that window.
+    taskAgents.live.add('tester-T-960')
+    const sweep = await rig.api.autoMergePending(PROJECT)
+    const retested = await rig.card('T-960')
+
+    check('T-259 a live tester survives the drift reset instead of being replaced', () => {
+      assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 900))
+      assert.equal(merger.calls.filter((call) => call.kind === 'mergeCandidate').length, 1)
+      assert.equal(merger.calls.filter((call) => call.kind === 'createCandidate').length, 1)
+      assert.equal(testerStartsOf(taskAgents, 'T-960').length, 0, 'a second tester was started: ' + JSON.stringify(testerStartsOf(taskAgents, 'T-960').map((call) => call.agentId)))
+      assert.equal(taskAgents.live.has('tester-T-960'), true, 'the live tester was disposed behind the new round')
+      assert.equal(retested.test.status, 'pending')
+      assert.equal(retested.test.attempt, 2, 'the retest did not open a new test round')
+      assert.equal(retested.test.deliveredTo.id, 'tester-T-960', 'the live tester lost ownership of the round')
+    })
+    check('T-259 the reused tester receives the new candidate brief and the delivery rebinds', () => {
+      const briefs = sendsTo(taskAgents, 'tester-T-960')
+      assert.equal(briefs.length, 1, 'send calls to the live tester: ' + String(briefs.length))
+      assert.match(briefs[0].text, /Candidate artifact \(sha256:/)
+      assert.match(briefs[0].text, new RegExp('rebuilt-T-960'))
+      assert.equal(retested.test.deliveredTo.generation, retested.test.generation, 'the delivery is not bound to the round generation')
+      assert.equal(retested.test.generation, 2, 'the retest did not open generation 2 (was ' + String(retested.test.generation) + ')')
+      assert.equal(retested.test.deliveredTo.generation, 2)
+      assert.equal(rig.subprocess.calls.length, 1, 'the retest host verify did not run exactly once')
+    })
+    rig.scheduler.dispose()
+  }
+
+  // B. a tester that is GONE leaves the new generation WAITING for the
+  //    coordinator, and the very next sweep delivers it and clears the marker.
+  {
+    const taskAgents = withHandles(createFakeTaskAgents())
+    const baseStartTester = taskAgents.startTester.bind(taskAgents)
+    // First sweep: the tester runtime is unavailable, so the delivery cannot be
+    // made. This is the state the acceptance names: pending + no delivery +
+    // waitingReason awaiting-tester, on the NEW generation.
+    taskAgents.startTester = async function (task, prompt) {
+      taskAgents.calls.push({ kind: 'startTester', taskId: String(task.id), agentId: null, text: prompt })
+      throw new Error('no tester runtime in this profile')
+    }
+    const merger = driftedMerger()
+    const rig = createSweepRig({ taskAgents: taskAgents, merger: merger, cards: [generatedTestedCard('T-961')] })
+    const passed = await performOn(rig, 'tester-T-961', 'tester-gone', 'passTest', Object.assign({ id: 'T-961' }, PASS_RECORD))
+    assert.equal(passed.ok, true, JSON.stringify(passed).slice(0, 900))
+    const sweep = await rig.api.autoMergePending(PROJECT)
+    const waiting = await rig.card('T-961')
+
+    check('T-259 a gone tester leaves the new generation pending and waiting', () => {
+      assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 900))
+      assert.equal(waiting.status, 'testing')
+      assert.equal(waiting.test.status, 'pending')
+      assert.equal(waiting.test.attempt, 2)
+      assert.equal(waiting.test.generation, 2, 'the reset did not open generation 2')
+      assert.equal(waiting.test.deliveredTo, null, 'a released tester stayed recorded on the new round')
+      assert.equal(waiting.waitingReason, 'awaiting-tester', 'the round waits without saying why')
+      assert.equal(taskAgents.live.has('tester-T-961'), false, 'the gone tester is still live')
+    })
+    check('T-259 the waiting generation is delivered by the coordinator, not by a stale record', () => {
+      assert.equal(testerStartsOf(taskAgents, 'T-961').length, 1, 'the round did not retry its tester exactly once')
+    })
+
+    // The executor returns: the next sweep delivers the new generation.
+    taskAgents.startTester = baseStartTester
+    const recovered = await rig.api.autoMergePending(PROJECT)
+    const delivered = await rig.card('T-961')
+    check('T-259 the next sweep delivers the waiting generation and clears the marker', () => {
+      assert.equal(recovered.ok, true, JSON.stringify(recovered).slice(0, 900))
+      const starts = testerStartsOf(taskAgents, 'T-961')
+      assert.equal(starts.length, 2, 'startTester attempts: ' + JSON.stringify(starts.map((call) => call.agentId)))
+      assert.equal(delivered.test.deliveredTo.id, starts[starts.length - 1].agentId, 'the new round does not name the tester it started')
+      assert.equal(delivered.test.deliveredTo.generation, 2, 'the delivery is not bound to the new generation')
+      assert.equal(delivered.waitingReason, null, 'the round still waits although its tester was delivered')
+      assert.equal(taskAgents.live.has(starts[starts.length - 1].agentId), true)
+    })
+    rig.scheduler.dispose()
+  }
+
+  // C. two consecutive drifts keep ONE live tester and the LATEST generation.
+  {
+    const taskAgents = withHandles(createFakeTaskAgents({ live: ['tester-T-962'] }))
+    const merger = driftedMerger()
+    const rig = createSweepRig({ taskAgents: taskAgents, merger: merger, cards: [generatedTestedCard('T-962')] })
+    await performOn(rig, 'tester-T-962', 'tester-twice', 'passTest', Object.assign({ id: 'T-962' }, PASS_RECORD))
+    taskAgents.live.add('tester-T-962')
+    await rig.api.autoMergePending(PROJECT)
+    const afterFirst = await rig.card('T-962')
+    // The reused tester passes the rebuilt candidate too, then the target moves again.
+    const secondPass = await performOn(rig, 'tester-T-962', 'tester-twice', 'passTest', Object.assign({ id: 'T-962' }, PASS_RECORD))
+    assert.equal(secondPass.ok, true, JSON.stringify(secondPass).slice(0, 900))
+    taskAgents.live.add('tester-T-962')
+    await rig.api.autoMergePending(PROJECT)
+    const afterSecond = await rig.card('T-962')
+
+    check('T-259 consecutive drifts keep exactly one live tester and no second child', () => {
+      assert.equal(afterFirst.test.generation, 2)
+      assert.equal(afterFirst.test.deliveredTo.id, 'tester-T-962')
+      assert.equal(afterSecond.test.generation, 3, 'the second drift did not open generation 3 (got ' + String(afterSecond.test.generation) + ')')
+      assert.equal(afterSecond.test.deliveredTo.id, 'tester-T-962', 'the second drift replaced the surviving tester')
+      assert.equal(afterSecond.test.deliveredTo.generation, 3, 'the delivery kept an older generation')
+      assert.equal(afterSecond.test.attempt, 3)
+      assert.equal(testerStartsOf(taskAgents, 'T-962').length, 0, 'drifts started another tester: ' + JSON.stringify(testerStartsOf(taskAgents, 'T-962').map((call) => call.agentId)))
+      assert.equal(Array.from(taskAgents.live).filter((id) => String(id).indexOf('tester-') === 0).length, 1, JSON.stringify(Array.from(taskAgents.live)))
+      const briefs = sendsTo(taskAgents, 'tester-T-962')
+      assert.equal(briefs.length, 2, 'the two resets re-briefed the tester ' + String(briefs.length) + ' times')
+    })
+    rig.scheduler.dispose()
+  }
+
+  // D. two CONCURRENT sweeps on a round that already owns a generation still
+  //    produce ONE delivery, bound to that generation.
+  {
+    const taskAgents = createFakeTaskAgents()
+    const rig = createSweepRig({
+      taskAgents: taskAgents,
+      merger: driftedMerger(),
+      cards: [staleCandidateCard('T-963', { test: { status: 'pending', attempt: 1, generation: 4, deliveredTo: null } })],
+    })
+    const sweeps = await Promise.all([rig.api.autoMergePending(PROJECT), rig.api.autoMergePending(PROJECT)])
+    const card = await rig.card('T-963')
+    check('T-259 concurrent ensures make ONE delivery bound to the round generation', () => {
+      assert.equal(sweeps.every((sweep) => sweep.ok === true), true, JSON.stringify(sweeps))
+      const starts = testerStartsOf(taskAgents, 'T-963')
+      assert.equal(starts.length, 1, 'startTester calls: ' + JSON.stringify(starts.map((call) => call.agentId)))
+      assert.equal(card.test.generation, 4)
+      assert.equal(card.test.deliveredTo.id, starts[0].agentId)
+      assert.equal(card.test.deliveredTo.generation, 4, 'the delivery generation is not the round generation')
+      assert.equal(taskAgents.calls.filter((call) => call.kind === 'releaseTask').length, 0, 'the second sweep disposed the first tester')
+    })
+    rig.scheduler.dispose()
+  }
+}
+
 const failedChecks = checks.filter((row) => !row.ok)
 for (const row of checks) {
   console.log((row.ok ? 'PASS' : 'FAIL') + '  ' + row.name + (row.ok ? '' : '\n  ' + String(row.error && row.error.stack ? row.error.stack : row.error)))

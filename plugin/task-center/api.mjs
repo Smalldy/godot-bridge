@@ -26,6 +26,7 @@ import {
   WORKFLOW_STAGES,
   defaultRoleConfig,
   legacyRoleFields,
+  nextTestGeneration,
   normaliseRoleConfig,
   normaliseVerify,
   VERIFY_DEFAULT_TIMEOUT_MS,
@@ -57,7 +58,7 @@ import { createStageService } from './stage-service.mjs'
 import { applyStageDelivery, createStageCoordinator, stageRecordKeyOf } from './stage-coordinator.mjs'
 // T-221: the bound of a host agent-tree read lives next to the fallback reader,
 // and the stage facade delegates the deferred self-release reconciler to it.
-import { AGENT_LIST_TIMEOUT_MS, markDeferredReleaseReturned, reapDeferredReleases } from './task-agents.mjs'
+import { AGENT_LIST_TIMEOUT_MS, forgetDeferredRelease, markDeferredReleaseReturned, reapDeferredReleases } from './task-agents.mjs'
 import { createReportAction } from './actions/report.mjs'
 import { createSubmitAction } from './actions/submit.mjs'
 import { createTestVerdictActions } from './actions/test-verdicts.mjs'
@@ -476,6 +477,17 @@ export function createApi(ctx, options) {
           },
           recordDelivery: function (projectPath, taskId, kind, delivery) {
             return recordDeliveredTo(projectPath, taskId, kind, delivery)
+          },
+          // T-259: a reset that kept the delivery of a live child re-briefs that
+          // SAME child with the new candidate brief instead of starting a second.
+          sendBrief: function (task, kind, agentId, brief) {
+            return sendStageBrief(task, kind, agentId, brief)
+          },
+          // T-259: the round's "awaiting-tester" marker is written by the delivery
+          // attempt itself, so a failed delivery leaves a readable wait instead
+          // of a card that silently owns nothing.
+          noteWaiting: function (projectPath, taskId, reason, detail) {
+            return noteStageWaiting(projectPath, taskId, reason, detail)
           },
           // Liveness is ONLY a handle this process already owns. The per-root
           // task-agent set answers by exact id without any agent-tree read; when
@@ -1441,16 +1453,53 @@ export function createApi(ctx, options) {
   }
 
   /**
-   * T-257: close the test generation a target drift invalidates.
+   * T-259: decide what the invalidated generation's tester becomes.
+   *
+   * A tester this process can PROVE live is REUSED: its delivery survives the
+   * reset (keepDeliveryId) and the coordinator re-briefs the SAME child for the
+   * rebuilt candidate. Nothing is disposed here — the child still works for this
+   * card, and its queued self-release (armed by its own passTest) is cancelled so
+   * the reconciler cannot retire the child we just asked to keep working.
+   *
+   * A tester that is gone (or that this process cannot prove live) is released
+   * first and proven gone; the reset then clears its delivery and the round waits
+   * with 'awaiting-tester' until the coordinator delivers the new child.
+   *
+   * `options.reuse === false` forces the replace path: the retest host check
+   * failed, so the kept child's round is dead and must not outlive it.
+   */
+  async function settleInvalidatedTester(task, id, deadlineAt, startedAt, options) {
+    const opts = options === undefined || options === null ? {} : options
+    const test = task === null || task === undefined ? null : task.test
+    const delivered = test === null || test === undefined ? null : test.deliveredTo
+    if (delivered === null || delivered === undefined || typeof delivered.id !== 'string' || delivered.id === '') {
+      return ok({ keepId: null })
+    }
+    if (opts.reuse !== false && stageCoordinator !== null && typeof stageCoordinator.probe === 'function') {
+      const probe = stageCoordinator.probe('tester', task)
+      if (probe !== null && probe !== undefined && probe.live === true) {
+        try {
+          forgetDeferredRelease(delivered.id)
+        } catch (error) {}
+        emitActivity(null, 'test-start', 'the invalidated tester is still live; it is re-briefed for the new generation instead of spawning a second one', id, 'host')
+        return ok({ keepId: delivered.id, live: true })
+      }
+    }
+    const released = await releaseInvalidatedTester(task, id, deadlineAt, startedAt)
+    if (released.ok !== true) return released
+    return ok({ keepId: null, live: false })
+  }
+
+  /**
+   * T-257/T-259: close the test generation a target drift invalidates.
    *
    * The passed round still names the tester that produced the verdict; the
-   * rebuilt candidate opens a NEW pending round (recordCandidate retest) that no
-   * longer names it. Releasing that tester BEFORE the reset is what keeps the
-   * board from ever showing "deliveredTo null + live tester" (T-254) and keeps
-   * one live tester per card: the new generation is started only after the old
-   * one is gone. When the release cannot be proven, the rebuild is refused and
-   * the card keeps its (still named) passed round, so the next sweep can retry
-   * instead of opening a round nobody owns.
+   * rebuilt candidate opens a NEW pending round (recordCandidate retest). A child
+   * that is GONE is released and proven gone BEFORE the reset, so the board never
+   * shows "deliveredTo null + live tester" (T-254) and the new generation starts
+   * only after the old one is gone. When the release cannot be proven, the
+   * rebuild is refused and the card keeps its (still named) passed round, so the
+   * next sweep can retry instead of opening a round nobody owns.
    */
   async function releaseInvalidatedTester(task, id, deadlineAt, startedAt) {
     if (stageAgents === null || typeof stageAgents.releaseTask !== 'function') return ok({})
@@ -1638,10 +1687,15 @@ export function createApi(ctx, options) {
         await discardRebuilt()
         return failure('action-abandoned', 'the merge queue turn for ' + id + ' was abandoned after the retest host check; nothing was recorded')
       }
-      // T-257: release the invalidated generation's tester BEFORE the reset write,
-      // so the new pending round is never opened behind a live old tester.
-      const invalidatedTester = await releaseInvalidatedTester(latestTask, id, deadlineAt, startedAt)
-      if (invalidatedTester.ok !== true) return invalidatedTester
+      // T-259: settle the invalidated generation's tester BEFORE the reset write.
+      // A child this process can prove live KEEPS its delivery and is re-briefed
+      // by the coordinator after the reset; one that is gone is released and
+      // proven gone, so the new generation never starts behind it. A retest
+      // host-check failure retires the kept child too: its round is dead.
+      const settledTester = await settleInvalidatedTester(latestTask, id, deadlineAt, startedAt, { reuse: retestFailed !== true })
+      if (settledTester.ok !== true) return settledTester
+      const keepDeliveryId =
+        settledTester.keepId === undefined || settledTester.keepId === null || String(settledTester.keepId) === '' ? null : String(settledTester.keepId)
       // T-156: the retest path records the SAME audit signals as a first build:
       // the candidate's base may already differ from the submitted base (that is
       // why the target moved), and the declaration may have changed meanwhile.
@@ -1654,7 +1708,14 @@ export function createApi(ctx, options) {
           // decision): recording the rebuilt candidate first resets the round to
           // pending, then the host verdict can land. The hostCheck record is kept
           // on the failed round exactly like the first-build path.
-          const candidateRecorded = recordCandidate(board, id, rebuilt, clock(), { retest: true, by: by, verifyFingerprint: retestVerifyPrint })
+          const candidateRecorded = recordCandidate(board, id, rebuilt, clock(), {
+            retest: true,
+            // T-259: a live tester's delivery survives the reset so the SAME child
+            // can be re-briefed; a released one is cleared here.
+            keepDeliveryId: keepDeliveryId,
+            by: by,
+            verifyFingerprint: retestVerifyPrint,
+          })
           if (candidateRecorded.ok !== true) return candidateRecorded
           // T-191: the rebuilt candidate replaces the board's artifact summary.
           const rebuiltTask = model.findTask(candidateRecorded.board, id)
@@ -1704,11 +1765,22 @@ export function createApi(ctx, options) {
         return recorded
       }
       recorded.candidate = rebuilt
+      // T-259: a tester that is gone was replaced by a never-before-delivered
+      // child of the new generation. Until the coordinator delivers it the card
+      // says what it waits for, so "pending round + no tester" is never silent.
+      const retestTest = recorded.task === null || recorded.task === undefined ? null : recorded.task.test
+      if (keepDeliveryId === null && retestTest !== null && retestTest !== undefined) {
+        await markWaiting(
+          projectPath,
+          id,
+          'awaiting-tester',
+          'the invalidated tester was released; test generation ' + String(retestTest.generation) + ' waits for its tester',
+          context,
+        )
+      }
       // T-223: the retest tester goes through the ONE authority. It re-reads the
-      // board this write just landed (the reset round has no deliveredTo) and
-      // reuses a tester another path already delivered in the same moment — the
-      // T-221 double-tester race. A card that already owns a tester is never
-      // given a second one.
+      // board this write just landed and either reuses the live tester the reset
+      // kept (re-briefing it) or starts the new generation's tester — once.
       if (stageCoordinator !== null) {
         const cwd = stageCwdFor(rebuilt)
         const ensured = await stageCoordinator.ensure(
@@ -1718,7 +1790,7 @@ export function createApi(ctx, options) {
           Object.assign({ projectPath: projectPath }, cwd === null ? {} : cwd),
         )
         recorded.stage = ensured
-        if (ensured.ok === true && ensured.action === 'spawned') recorded.provisioned = ensured
+        if (ensured.ok === true && (ensured.action === 'spawned' || ensured.resent === true)) recorded.provisioned = ensured
       }
       return recorded
     }
@@ -2876,6 +2948,57 @@ export function createApi(ctx, options) {
       },
       writePolicyFor(projectPath),
     )
+  }
+
+  /**
+   * T-259: re-brief a stage child that a reset KEPT.
+   *
+   * The child is the same activation the previous generation delivered to; the
+   * new candidate brief asks it to test the rebuilt candidate. This is the only
+   * path allowed to talk to a stage child WITHOUT starting a new one, which is
+   * exactly why the coordinator owns the decision and this function only sends.
+   */
+  async function sendStageBrief(task, kind, agentId, brief) {
+    if (stageTaskAgents === null || typeof stageTaskAgents.send !== 'function') {
+      return { ok: false, code: 'agent-runtime-unavailable', message: 'no stage runtime to re-brief the live ' + String(kind) }
+    }
+    const rootId = task !== null && task !== undefined && typeof task.ownerSession === 'string' && task.ownerSession !== '' ? task.ownerSession : null
+    try {
+      await stageTaskAgents.send(agentId, brief, rootId === null ? {} : { rootId: rootId })
+      return { ok: true, agentId: agentId }
+    } catch (error) {
+      return { ok: false, code: 'send-failed', message: messageOf(error) }
+    }
+  }
+
+  /**
+   * T-259: the coordinator's waiting marker. It is written when a delivery could
+   * not land, and cleared ONLY by a later successful delivery — never by the
+   * board's other gates (candidate-stale/tester-unavailable belong to them).
+   */
+  async function noteStageWaiting(projectPath, taskId, reason, detail) {
+    if (reason === null || reason === undefined || reason === '') return clearAwaitingTester(projectPath, taskId)
+    return markWaiting(projectPath, taskId, reason, detail, { projectPath: projectPath, by: 'host', role: 'user', agent: null })
+  }
+
+  /** Drop the coordinator's own 'awaiting-tester' marker; any other wait stays. */
+  async function clearAwaitingTester(projectPath, taskId) {
+    try {
+      return await state.apply(
+        projectPath,
+        (board) => {
+          const task = model.findTask(board, taskId)
+          if (task === undefined || task === null || task.waitingReason !== 'awaiting-tester') return null
+          const tasks = board.tasks.map((entry) =>
+            String(entry.id) === String(taskId) ? Object.assign({}, entry, { waitingReason: null, waitingDetail: null }) : entry,
+          )
+          return { ok: true, board: Object.assign({}, board, { tasks: tasks }), events: [] }
+        },
+        writePolicyFor(projectPath),
+      )
+    } catch (error) {
+      return { failed: { code: 'waiting-clear-failed', message: messageOf(error) } }
+    }
   }
 
   /**
@@ -4336,7 +4459,11 @@ export function createApi(ctx, options) {
               // A different child was delivered meanwhile: the landed state wins.
               return task
             }
-            return Object.assign({}, task, { [key]: Object.assign({}, record, { deliveredTo: null }) })
+            // T-259: re-delivering the round to a new owner is a new delivery
+            // generation, so a late write from the previous owner is refused.
+            const cleared = Object.assign({}, record, { deliveredTo: null })
+            if (key === 'test') cleared.generation = nextTestGeneration(record)
+            return Object.assign({}, task, { [key]: cleared })
           })
           return { ok: true, board: Object.assign({}, board, { tasks: tasks }), events: [] }
         },
@@ -4393,6 +4520,16 @@ export function createApi(ctx, options) {
         }
         const cleared = await clearStageDeliveredTo(projectPath, task.id, kind, delivered.id)
         if (cleared !== true) {
+          outcome.error = 'stage-round-not-cleared'
+          return outcome
+        }
+      } else if (kind === 'tester') {
+        // T-259: the takeover already blanked this round's delivery (the T05
+        // 'requeue-stage-delivered-to' effect). Re-delivering it is still a NEW
+        // delivery generation for the new owner: without the bump a late write
+        // from the previous owner's child would land on the same generation.
+        const bumped = await clearStageDeliveredTo(projectPath, task.id, kind, null)
+        if (bumped !== true) {
           outcome.error = 'stage-round-not-cleared'
           return outcome
         }
@@ -6976,6 +7113,9 @@ export function createApi(ctx, options) {
             attempt: attempt,
             deliveredTo: null,
           })
+          // T-259: replacing the tester is a NEW delivery generation; a late
+          // write from the child that was just released must not land on it.
+          if (key === 'test') fresh.generation = nextTestGeneration(previous)
           return Object.assign({}, row, {
             [key]: fresh,
             history: history.concat([
@@ -8003,7 +8143,9 @@ export function createApi(ctx, options) {
       // child — the card waits for reconciliation instead. Only a round with no
       // delivered child is started here.
       const ensured = await stageCoordinator.ensure(kind, task, text, Object.assign({ projectPath: projectPath }, cwd === null ? {} : cwd))
-      if (ensured.ok === true && ensured.action === 'spawned') {
+      // T-259: a round whose live child was re-briefed for the new generation is
+      // just as recovered as a freshly spawned one: the wait is over.
+      if (ensured.ok === true && (ensured.action === 'spawned' || ensured.resent === true)) {
         await clearWaiting(projectPath, task.id, context)
         recovered.push(task.id)
       }

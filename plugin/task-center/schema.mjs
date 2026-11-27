@@ -1058,6 +1058,30 @@ function mergeStringList(value) {
 const phaseAttempt = (value) => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0)
 
 /**
+ * T-259: the DURABLE generation of a test round.
+ *
+ * T-223 kept the delivery counter only in the StageCoordinator's process memory,
+ * so a plugin reload, a second process or an in-memory reset could hand the same
+ * round the same generation twice, and a reset that cleared deliveredTo lost the
+ * counter entirely. The round now OWNS its generation: every new test round is a
+ * strictly greater number, the delivery written against it is bound to that
+ * number, and an older generation can never be written onto a newer round.
+ *
+ * 0 means "no generation yet" (a legacy board, a hand-written card, or a test
+ * round opened before T-259). Callers treat 0 as "use the legacy fallback" and
+ * never as a generation number.
+ */
+export function testGenerationOf(record) {
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) return 0
+  return Number.isFinite(record.generation) && record.generation > 0 ? Math.floor(record.generation) : 0
+}
+
+/** The generation a NEW test round gets: strictly greater than the one it replaces. */
+export function nextTestGeneration(record) {
+  return testGenerationOf(record) + 1
+}
+
+/**
  * A review-phase record, or null. A record needs a known status; garbage is
  * dropped (null) rather than made to look like a decision.
  */
@@ -1107,6 +1131,10 @@ export function normaliseTest(raw) {
     // T-191: the structured TestRecord (executed probes/adversarial/notes).
     record: normaliseTestRecord(raw.record),
     attempt: phaseAttempt(raw.attempt),
+    // T-259: the round's durable, monotonic delivery generation. It must
+    // survive a board read: the delivery refusal compares a late write against
+    // THIS number, not against per-process memory.
+    generation: testGenerationOf(raw),
     deliveredTo: normaliseDeliveredTo(raw.deliveredTo),
     // The host's own mechanical check of this round (see runHostCheck). Optional:
     // an older board or a task without `verify` has none.

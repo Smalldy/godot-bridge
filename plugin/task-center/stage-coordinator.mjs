@@ -37,11 +37,32 @@
  *      refused; the child this turn started is disposed instead of left running
  *      unrecorded.
  *
+ * T-259 adds the missing half of the identity: a TEST round carries a durable,
+ * monotonic generation (schema.testGenerationOf), and the delivery is BOUND to
+ * it. The reset paths (a drift retest, a replacement, a takeover) bump the
+ * generation instead of blanket-clearing the delivery:
+ *
+ *   - the reset keeps the delivery of a child the coordinator can prove live.
+ *     ensure then answers `reused` + `resent`: the SAME child receives the new
+ *     candidate brief and its delivery is rebound to the new generation. No
+ *     spawn, so a card is never worked by two testers;
+ *   - a delivery the reset could prove gone is cleared before the reset lands and
+ *     the round waits with `awaiting-tester` until this coordinator delivers the
+ *     new generation's child;
+ *   - a delivery write that lost the round (an older generation, a replaced
+ *     round, a newer child) is refused by deliveryRefusal; the started child is
+ *     disposed and the round gets the same readable waiting marker.
+ *
+ * probe(kind, task) exposes the same liveness tri-state to the host reset path,
+ * which must decide "reuse" vs "replace" without guessing.
+ *
  * Liveness never reads the agent tree. The tree is O(host) and was the T-221
  * incident; here "live" means a handle this process registered for THIS delivery
  * (or a live local handle the host facade can name). Nothing else is treated as
  * proof, so a card can wait but can never be double-spawned.
  */
+
+import { testGenerationOf } from './schema.mjs'
 
 export const STAGE_KINDS = Object.freeze(['reviewer', 'tester'])
 
@@ -87,10 +108,22 @@ export function deliveredOf(record) {
  * Why a delivery write may NOT land, or null when it may. PURE, so the exact
  * rule can be unit-tested without a board.
  *
- * The generation is the round's delivery counter: a write from a turn that is no
- * longer the current one must never overwrite the newer generation. `delivery`
- * carries the round stamp the spawn was decided on (`roundAt`), so a round that
- * was replaced while the child was starting is refused too.
+ * T-259: a TEST round owns a durable, monotonic generation (testGenerationOf).
+ * The delivery is BOUND to that number:
+ *   - a write from an OLDER generation is refused (`stale-generation`): it lost
+ *     the round to a reset that already opened a newer one;
+ *   - a write from a FUTURE generation is refused (`generation-ahead`): the round
+ *     has not been reset to it, so a decision taken on a newer round must not
+ *     bind this one;
+ *   - at the round's own generation only the SAME child may (re)write its
+ *     delivery; a different child would be a second tester behind one round
+ *     (`delivery-conflict`). Re-recording the same child under the round's new
+ *     generation is the "a live tester was reused after a reset" path.
+ *
+ * A legacy round with no generation keeps the original delivered-counter rule:
+ * it cannot prove its own number, so the delivery already recorded is the truth.
+ * `delivery.roundAt` additionally refuses a write decided on a round that was
+ * replaced while the child was starting.
  */
 export function deliveryRefusal(record, delivery) {
   if (isObject(record) === false) {
@@ -103,14 +136,44 @@ export function deliveryRefusal(record, delivery) {
   if (roundAt !== null && typeof record.at === 'string' && record.at !== '' && record.at !== roundAt) {
     return { code: 'stale-round', message: 'the stage round was replaced while the child was starting (round ' + String(record.at) + ' != ' + roundAt + ')' }
   }
-  const existing = deliveredOf(record)
-  if (existing === null) return null
   if (isObject(delivery) === false || typeof delivery.id !== 'string' || delivery.id === '') {
     return { code: 'invalid-delivery', message: 'a stage delivery needs the child id it records' }
   }
+  const mine = Number.isFinite(delivery.generation) ? Math.floor(delivery.generation) : null
+  const roundGeneration = testGenerationOf(record)
+  const existing = deliveredOf(record)
+  if (roundGeneration > 0) {
+    if (mine === null || mine < roundGeneration) {
+      return {
+        code: 'stale-generation',
+        message:
+          'the stage round is at generation ' +
+          String(roundGeneration) +
+          '; generation ' +
+          String(mine === null ? '(none)' : mine) +
+          ' must not overwrite it',
+      }
+    }
+    if (mine > roundGeneration) {
+      return {
+        code: 'generation-ahead',
+        message: 'the stage round is only generation ' + String(roundGeneration) + '; generation ' + String(mine) + ' belongs to a newer round that this one has not become',
+      }
+    }
+    if (existing !== null && existing.id !== delivery.id) {
+      // T-259: a delivery bound to an OLDER generation is stale evidence, not the
+      // owner of this generation. The reset that bumped the round may have kept
+      // it for a child that was live then and is gone now; the new generation's
+      // child (a different id, at the round's generation) may take the round.
+      const existingGeneration = Number.isFinite(existing.generation) ? Math.floor(existing.generation) : null
+      if (existingGeneration !== null && existingGeneration < roundGeneration) return null
+      return { code: 'delivery-conflict', message: 'generation ' + String(mine) + ' already delivers to ' + existing.id + '; it cannot also deliver to ' + delivery.id }
+    }
+    return null
+  }
+  if (existing === null) return null
   // The same child re-recorded is idempotent (a retried write, not a replacement).
   if (existing.id === delivery.id) return null
-  const mine = Number.isFinite(delivery.generation) ? Math.floor(delivery.generation) : null
   if (existing.generation === null) {
     // A legacy delivery has no generation, so no turn can prove it is newer.
     return { code: 'delivery-conflict', message: 'the round already delivers to ' + existing.id + '; a different child must not overwrite it' }
@@ -162,13 +225,20 @@ export function applyStageDelivery(board, taskId, kind, delivery) {
 /**
  * @param options - injected seams, so this module owns the decision and the host
  *   owns storage/agents:
- *   { stageService, readBoard, recordDelivery, localHandle?, releaseChild?, clock? }
+ *   { stageService, readBoard, recordDelivery, localHandle?, releaseChild?,
+ *     sendBrief?, noteWaiting?, clock? }
  *
  *   stageService    createStageService() result (startX/release/available)
  *   readBoard       async (projectPath) => { board } | { failure: {code,message} }
  *   recordDelivery  async (projectPath, taskId, kind, delivery) => { ok } | { ok:false, code, message }
  *   localHandle     (rootId, agentId) => true | false | null   (null = cannot tell)
  *   releaseChild    async (agentId) => boolean                 (rollback of our own spawn)
+ *   sendBrief       async (task, kind, agentId, brief, extra) => true | { ok:false, message } | false
+ *                   T-259: re-brief the SAME live child after a reset opened a
+ *                   newer generation. Never a spawn.
+ *   noteWaiting     async (projectPath, taskId, reason, detail) => anything
+ *                   reason === null clears the coordinator's own marker. Writes
+ *                   are best effort: a waiting marker must never fail an action.
  *   clock           () => ms
  */
 export function createStageCoordinator(options) {
@@ -177,6 +247,12 @@ export function createStageCoordinator(options) {
   const readBoard = typeof opts.readBoard === 'function' ? opts.readBoard : null
   const recordDelivery = typeof opts.recordDelivery === 'function' ? opts.recordDelivery : null
   const localHandle = typeof opts.localHandle === 'function' ? opts.localHandle : function () { return null }
+  // T-259: a reset does not blank a live tester's delivery; the same child is
+  // re-briefed for the new generation instead of a second one being started.
+  const sendBrief = typeof opts.sendBrief === 'function' ? opts.sendBrief : null
+  // T-259: the round's waiting marker ("awaiting-tester") is owned by whoever
+  // tried to deliver. Best effort: a marker write never fails a start.
+  const noteWaiting = typeof opts.noteWaiting === 'function' ? opts.noteWaiting : null
   const clock = typeof opts.clock === 'function' ? opts.clock : function () { return Date.now() }
   const releaseChild =
     typeof opts.releaseChild === 'function'
@@ -229,8 +305,25 @@ export function createStageCoordinator(options) {
   }
 
   function handleConfirmed(rootId, agentId) {
+    return handleState(rootId, agentId) === true
+  }
+
+  /** The tri-state handle answer: true (ours), false (gone/not ours), null (cannot tell). */
+  function handleState(rootId, agentId) {
     try {
-      return localHandle(rootId, agentId) === true
+      const answer = localHandle(rootId, agentId)
+      return answer === true ? true : answer === false ? false : null
+    } catch (error) {
+      return null
+    }
+  }
+
+  /** Best-effort waiting marker; a marker write never fails the action. */
+  async function noteWaitingBestEffort(projectPath, taskId, reason, detail) {
+    if (noteWaiting === null) return false
+    try {
+      await noteWaiting(projectPath, taskId, reason, detail === undefined ? null : detail)
+      return true
     } catch (error) {
       return false
     }
@@ -242,6 +335,87 @@ export function createStageCoordinator(options) {
       return isObject(task) && String(task.id) === String(taskId)
     })[0]
     return found === undefined ? null : found
+  }
+
+  /**
+   * T-259: re-brief the live child a reset KEPT and rebind its delivery to the
+   * round's new generation.
+   *
+   * This is the "old tester is still live" branch: the reset did not blank the
+   * delivery, so the child that owns the round simply receives the new candidate
+   * brief. Nothing is spawned. A failed send or a refused rebind records the
+   * round's waiting marker and starts NOTHING: the live child still owns the
+   * round, so racing a second one is the one thing that must not happen.
+   */
+  async function rebriefLiveChild(key, kind, current, record, delivered, roundGeneration, brief, requested, projectPath, taskId) {
+    let sent = null
+    if (sendBrief === null) {
+      sent = { ok: false, code: 'brief-send-unwired', message: 'the coordinator has no sendBrief seam to re-brief a live ' + kind }
+    } else {
+      try {
+        const answer = await sendBrief(current, kind, delivered.id, brief, requested)
+        sent = answer === true || answer === undefined || answer === null ? { ok: answer === true } : answer
+      } catch (error) {
+        sent = { ok: false, code: 'brief-send-failed', message: messageOf(error) }
+      }
+    }
+    if (isObject(sent) === false || sent.ok !== true) {
+      const reason = isObject(sent) && typeof sent.code === 'string' ? sent.code : 'brief-send-failed'
+      const detail = isObject(sent) && typeof sent.message === 'string' ? sent.message : 'the child could not be re-briefed'
+      await noteWaitingBestEffort(
+        projectPath,
+        taskId,
+        'awaiting-tester',
+        'the live ' + kind + ' (' + delivered.id + ') could not be re-briefed for generation ' + String(roundGeneration) + ': ' + detail,
+      )
+      return { ok: false, code: reason, message: detail, taskId: taskId, kind: kind, agentId: delivered.id, generation: roundGeneration }
+    }
+    const delivery = {
+      id: delivered.id,
+      name: delivered.name,
+      at: new Date(clock()).toISOString(),
+      generation: roundGeneration,
+      roundAt: typeof record.at === 'string' && record.at !== '' ? record.at : null,
+    }
+    let written = null
+    try {
+      written = await recordDelivery(projectPath, taskId, kind, delivery)
+    } catch (error) {
+      written = { ok: false, code: 'delivery-write-failed', message: messageOf(error) }
+    }
+    if (written === null || written === undefined || written.ok !== true) {
+      const reason = written !== null && written !== undefined && typeof written.code === 'string' ? written.code : 'delivery-write-failed'
+      await noteWaitingBestEffort(
+        projectPath,
+        taskId,
+        'awaiting-tester',
+        'the re-briefed ' + kind + ' (' + delivered.id + ') could not be recorded on generation ' + String(roundGeneration) + ' (' + reason + ')',
+      )
+      return {
+        ok: false,
+        code: reason,
+        message: 'the re-briefed ' + kind + ' (' + delivered.id + ') could not be recorded on generation ' + String(roundGeneration),
+        taskId: taskId,
+        kind: kind,
+        agentId: delivered.id,
+        generation: roundGeneration,
+      }
+    }
+    generations.set(key, roundGeneration)
+    await noteWaitingBestEffort(projectPath, taskId, null, null)
+    return {
+      ok: true,
+      action: 'reused',
+      resent: true,
+      agentId: delivered.id,
+      name: delivered.name,
+      generation: roundGeneration,
+      deliveredAt: delivery.at,
+      taskId: taskId,
+      kind: kind,
+      message:
+        'the ' + kind + ' round moved to generation ' + String(roundGeneration) + '; re-briefed the live child (' + delivered.id + ') instead of starting a second one',
+    }
   }
 
   /**
@@ -277,6 +451,7 @@ export function createStageCoordinator(options) {
       // verdict is never re-run and never re-spawned.
       return { ok: true, action: 'skipped', code: 'round-resolved', taskId: taskId, kind: kind, status: record.status, message: 'the ' + kind + ' round is already ' + String(record.status) }
     }
+    const roundGeneration = testGenerationOf(record)
     const delivered = deliveredOf(record)
     if (delivered !== null) {
       if (delivered.generation !== null) {
@@ -284,7 +459,12 @@ export function createStageCoordinator(options) {
         if (delivered.generation > known) generations.set(key, delivered.generation)
       }
       const rootId = typeof current.ownerSession === 'string' ? current.ownerSession : ''
-      if (registeredLive(delivered.id) || handleConfirmed(rootId, delivered.id)) {
+      // T-259: the facade's own handle answer is the truth when it has one — a
+      // child released by a verdict (outside this coordinator) must not be
+      // "reused" from a stale spawn receipt. The registry is only the fallback
+      // for a facade that cannot answer at all.
+      const handle = handleState(rootId, delivered.id)
+      if (handle === true || (handle === null && registeredLive(delivered.id))) {
         if (registry.has(delivered.id) === false) {
           registry.set(delivered.id, {
             agentId: delivered.id,
@@ -296,39 +476,63 @@ export function createStageCoordinator(options) {
             released: false,
           })
         }
+        // T-259: the round moved to a newer generation while this child stayed
+        // alive. A reset deliberately KEEPS a live child's delivery instead of
+        // blanking it, so the SAME child is re-briefed for the new candidate —
+        // never a second one started behind it. The rebind records the round's
+        // new generation, which is what refuses every older write from then on.
+        const staleBrief = roundGeneration > 0 && (delivered.generation === null || delivered.generation < roundGeneration)
+        if (staleBrief) {
+          return await rebriefLiveChild(key, kind, current, record, delivered, roundGeneration, brief, requested, projectPath, taskId)
+        }
         return {
           ok: true,
           action: 'reused',
+          resent: false,
           agentId: delivered.id,
           name: delivered.name,
-          generation: delivered.generation,
+          generation: roundGeneration > 0 ? roundGeneration : delivered.generation,
           taskId: taskId,
           kind: kind,
           message: 'the round already owns a live ' + kind + ' (' + delivered.id + '); reusing it',
         }
       }
-      return {
-        ok: true,
-        action: 'needs-reconciliation',
-        agentId: delivered.id,
-        name: delivered.name,
-        generation: delivered.generation,
-        taskId: taskId,
-        kind: kind,
-        message:
-          'the round records ' +
+      // T-259: a delivery from an OLDER generation that this process cannot
+      // confirm is not the owner of the current round. It was kept by a reset for
+      // a child that was live then; a re-brief that failed (or a child that died
+      // afterwards) must not wedge the round forever. Start the round
+      // generation's child instead — the delivery refusal replaces the stale
+      // record, and a child that is still alive keeps its own turn.
+      const deliveredGeneration = delivered.generation === null ? 0 : delivered.generation
+      if (roundGeneration > 0 && deliveredGeneration < roundGeneration) {
+        // Fall through to the spawn path below.
+      } else {
+        return {
+          ok: true,
+          action: 'needs-reconciliation',
+          agentId: delivered.id,
+          name: delivered.name,
+          generation: delivered.generation,
+          taskId: taskId,
+          kind: kind,
+          message:
+            'the round records ' +
           delivered.id +
           ' as its ' +
           kind +
           ', but this process cannot confirm that child (no local handle). Nothing was started: a second ' +
           kind +
           ' must not race an unconfirmed one.',
+        }
       }
     }
     // No delivered child in the authoritative round: this turn owns the spawn.
+    // T-259: a test round's durable generation IS the identity of its delivery,
+    // so a spawned child is bound to it. A legacy round (generation 0) keeps the
+    // in-process counter the T-223 code used.
     const knownGeneration = generations.get(key) === undefined ? 0 : generations.get(key)
-    const generation = knownGeneration + 1
-    generations.set(key, generation)
+    const generation = roundGeneration > 0 ? roundGeneration : knownGeneration + 1
+    if (roundGeneration === 0) generations.set(key, generation)
     const startedAt = clock()
     const spawnExtra =
       isObject(requested) && typeof requested.cwd === 'string' && requested.cwd.trim() !== '' ? { cwd: requested.cwd.trim() } : undefined
@@ -395,6 +599,14 @@ export function createStageCoordinator(options) {
         released = false
       }
       const reason = written !== null && written !== undefined && typeof written.code === 'string' ? written.code : 'delivery-write-failed'
+      // T-259: the refused delivery leaves the round with a readable wait, and
+      // never with a live child behind it.
+      await noteWaitingBestEffort(
+        projectPath,
+        taskId,
+        'awaiting-tester',
+        'the ' + kind + ' (' + agentId + ') was started for generation ' + String(generation) + ' but its delivery was refused (' + reason + ')',
+      )
       return {
         ok: false,
         code: reason,
@@ -414,6 +626,9 @@ export function createStageCoordinator(options) {
         released: released,
       }
     }
+    // The round now owns a recorded child: a stale "awaiting-tester" marker is
+    // the coordinator's own and must not survive the delivery that resolved it.
+    await noteWaitingBestEffort(projectPath, taskId, null, null)
     return {
       ok: true,
       action: 'spawned',
@@ -454,5 +669,34 @@ export function createStageCoordinator(options) {
     })
   }
 
-  return { ensure: ensure }
+  /**
+   * T-259: what this process knows about a round's delivered child, WITHOUT
+   * reading the agent tree.
+   *
+   * `live` is tri-state, because "gone" and "cannot tell" must not be confused
+   * once a reset decides whether to keep or replace a delivery:
+   *   true   this process owns a handle for the child (it can be re-briefed);
+   *   false  the handle map this process CAN read has no handle for it (the
+   *          reset may dispose it and open the new generation's delivery);
+   *   null   the facade cannot answer at all (a reload, no handle map).
+   *
+   * The caller decides what "null" means: it must never be read as "live", and
+   * it is not proof of a terminated child either.
+   */
+  function probe(kind, task) {
+    const record = stageRecordOf(task, kind)
+    const delivered = deliveredOf(record)
+    const rootId = isObject(task) && typeof task.ownerSession === 'string' ? task.ownerSession : ''
+    const generation = testGenerationOf(record)
+    if (delivered === null) {
+      return { ok: true, agentId: null, name: null, live: false, generation: generation, deliveredGeneration: null }
+    }
+    // Deliberately NOT the spawn receipt: a verdict action may have released the
+    // child outside this coordinator, so only the facade's live handle proves it
+    // can still be re-briefed. false and null both take the replace path.
+    const live = handleState(rootId, delivered.id)
+    return { ok: true, agentId: delivered.id, name: delivered.name, live: live, generation: generation, deliveredGeneration: delivered.generation }
+  }
+
+  return { ensure: ensure, probe: probe }
 }

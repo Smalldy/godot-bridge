@@ -21,7 +21,7 @@
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { serialiseWorktreeCreate } from './git.mjs'
-import { HOST_ACTION_TIMEOUT_MS, normaliseVerify } from './schema.mjs'
+import { HOST_ACTION_TIMEOUT_MS, nextTestGeneration, normaliseVerify } from './schema.mjs'
 // T-201: merge results are card transitions, not merge-record writes.
 import { MERGE_OUTCOMES, enterState, isMergeEligible, transition } from './state-machine.mjs'
 
@@ -925,12 +925,24 @@ export function recordCandidate(board, id, candidate, now, options) {
     const entered = enterState(task, 'targetDriftRetest', { task: task, actor: 'host' }, now)
     if (entered.ok !== true) return failure(entered.code, entered.message)
     const previous = task.test === null || task.test === undefined ? null : task.test
+    // T-259: the reset opens a NEW generation and does NOT blanket-clear the
+    // delivery. A tester the host proved still live keeps ownership (the
+    // coordinator re-briefs that same child); a delivery that is gone is dropped
+    // here, and the coordinator starts the new generation's tester. The
+    // generation the delivery was bound to can never be written again.
+    const keepId = typeof opts.keepDeliveryId === 'string' && opts.keepDeliveryId !== '' ? opts.keepDeliveryId : null
+    const previousDelivery =
+      previous !== null && previous !== undefined && previous.deliveredTo !== null && previous.deliveredTo !== undefined ? previous.deliveredTo : null
+    const keptDelivery = keepId !== null && previousDelivery !== null && previousDelivery.id === keepId ? previousDelivery : null
     task.test = {
       status: 'pending',
       by: null,
+      byName: null,
       at: at,
       evidence: null,
       attempt: (previous === null || !Number.isFinite(previous.attempt) ? 0 : previous.attempt) + 1,
+      generation: nextTestGeneration(previous),
+      deliveredTo: keptDelivery,
     }
   }
   task.updatedAt = at

@@ -28,6 +28,7 @@ import {
   TASK_HEARTBEAT_MS,
   TASK_LEASE_MS,
   TASK_LEASE_EXTENSION_MAX_MS,
+  nextTestGeneration,
   normaliseDispatch,
   normaliseEvidence,
   normaliseKind,
@@ -979,6 +980,10 @@ export function approveReview(board, id, now, by, byName, record, actor) {
   // T-191: the validated ReviewRecord is the durable hand-off to the tester.
   const reviewRecord = normaliseReviewRecord(record)
   if (reviewRecord !== null) target.review.record = reviewRecord
+  // T-259: a NEW test round is a strictly greater generation. The delivery the
+  // coordinator writes for this round is bound to it, so a late write from the
+  // previous round (or a spawned child from a reset that raced this approval)
+  // can never land on it.
   target.test = {
     status: 'pending',
     by: null,
@@ -986,6 +991,7 @@ export function approveReview(board, id, now, by, byName, record, actor) {
     at: iso(now),
     evidence: null,
     attempt: (target.test === null ? 0 : target.test.attempt) + 1,
+    generation: nextTestGeneration(target.test),
   }
   touch(target, now)
   pushHistory(target, {
