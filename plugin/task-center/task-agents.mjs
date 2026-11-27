@@ -386,9 +386,11 @@ export function deferReleaseAgent(agentId, options) {
     reason: typeof opts.reason === 'string' && opts.reason !== '' ? opts.reason : 'self-release',
     since: Number.isFinite(opts.now) ? opts.now : Date.now(),
     // T-185 review round 1: the bounded wait starts only when the verdict action
-    // that queued this release has RETURNED. A passTest merge/rebuild or an
-    // approveReview candidate discard can legitimately run for minutes; while it
-    // is in flight the caller must never be interrupted or disposed.
+    // that queued this release has RETURNED. An approveReview candidate discard
+    // (or any other host tail a verdict keeps) can legitimately run for minutes;
+    // while it is in flight the caller must never be interrupted or disposed.
+    // T-257: passTest itself no longer carries a merge/rebuild tail, so its
+    // self-release is armed the instant the verdict returns.
     returnedAt: null,
     interruptedAt: null,
     attempts: 0,
@@ -487,7 +489,7 @@ export async function reapDeferredReleases(options) {
   const report = []
   for (const entry of Array.from(deferredReleasesById.values())) {
     // The owning action is still running: nothing may be interrupted/disposed,
-    // however long it takes (a passTest merge can outlive every budget here).
+    // however long it takes (an approveReview discard can outlive every budget).
     if (entry.returnedAt === null) {
       report.push({ agentId: entry.agentId, taskId: entry.taskId, activity: null, outcome: 'in-flight' })
       continue

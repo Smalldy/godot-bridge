@@ -1,8 +1,17 @@
 /**
  * Test verdict actions: passTest / failTest.
  *
- * Extracted from performResolved. Keeps the same verdict gate, candidate
- * merge/discard, tester delivery, timeout and test-stage cleanup semantics.
+ * T-257: a tester's verdict and the merge are SEPARATE steps. passTest records
+ * the structured TestRecord, closes the test round's delivery and releases the
+ * tester; it never merges the candidate, never runs the host verify and never
+ * starts a retest tester. Those belong to the host merge worker
+ * (mergeOne / autoMergePending), which picks the card up from test.passed +
+ * merge.open on its next turn. That split is what keeps a target drift from
+ * parking the tester's own tool call for the length of a merge + rebuild +
+ * verify (T-254: 780 s action, deal old tester still "running").
+ *
+ * failTest keeps the candidate discard and the worker notice: a failed test
+ * invalidates the candidate immediately and hands the card back to its worker.
  */
 export function createTestVerdictActions(deps) {
   const verdictRefusal = deps.verdictRefusal
@@ -17,10 +26,7 @@ export function createTestVerdictActions(deps) {
   const recordStageSlot = deps.recordStageSlot
   const ctx = deps.ctx
   const candidateWorkflow = deps.candidateWorkflow
-  const normaliseVerify = deps.normaliseVerify
-  const VERIFY_DEFAULT_TIMEOUT_MS = deps.VERIFY_DEFAULT_TIMEOUT_MS
   const boundedAwait = deps.boundedAwait
-  const mergeTestedCandidate = deps.mergeTestedCandidate
   const actionTimeoutMs = deps.actionTimeoutMs
   const actionTimeoutFailure = deps.actionTimeoutFailure
   const merger = deps.merger
@@ -50,9 +56,10 @@ export function createTestVerdictActions(deps) {
     try {
       return await execute(action, source, context, projectPath)
     } finally {
-      // T-185 review round 1: passTest can spend the whole merge/verify budget
-      // after queuing the tester's self-release. The bounded wait starts only
-      // once this action has returned, never while it is still in flight.
+      // T-185 + T-257: the tester's self-release is queued while the verdict is
+      // written and is ARMED from this finally block, i.e. before the tool result
+      // is delivered. There is no merge tail left inside this action, so the
+      // reconciler never waits for one.
       try {
         if (stageAgents !== null && typeof stageAgents.markCallerReturned === 'function') {
           stageAgents.markCallerReturned(callerAgentIdOf(context))
@@ -181,25 +188,22 @@ export function createTestVerdictActions(deps) {
     // failTest returns the card to running and passTest ends the stage: the
     // test queue record is spent either way and must not leak to the next round.
     if (action === 'failTest' || action === 'passTest') recordStageSlot(ctx, id, 'tester', null, null)
-    if (action === 'passTest' && candidateWorkflow && hasCandidate) {
-      // The tester accepted the candidate: the host merges that exact tree now
-      // (no separate verify). A moved target comes back as a retest. The merge
-      // itself is bounded: a stuck queue must not hold this action forever.
-      const mergeStarted = Date.now()
-      const passVerify = normaliseVerify(result.task === null || result.task === undefined ? null : result.task.verify)
-      const passVerifyBudget = passVerify !== null && Number.isFinite(passVerify.timeoutMs) ? passVerify.timeoutMs : VERIFY_DEFAULT_TIMEOUT_MS
-      const boundedMerge = await boundedAwait(
-        () => mergeTestedCandidate(projectPath, id, context.by, context),
-        actionTimeoutMs + passVerifyBudget + 60 * 1000,
-      )
-      if (boundedMerge.timedOut === true) {
-        const timedOutFailure = actionTimeoutFailure('passTest merge candidate', id, mergeStarted)
-        return ok({ task: result.task, events: result.events, mergeError: timedOutFailure })
-      }
-      const merged = boundedMerge.value
-      if (merged.ok === true) return merged
-      // The pass is recorded; a transient merge failure is retried by the sweep.
-      return ok({ task: result.task, events: result.events, mergeError: merged })
+    if (action === 'passTest') {
+      // T-257: verdict and merge are separate. The verdict is durable and the
+      // test round's delivery is closed; the merge/verify/retest is the host
+      // merge worker's job (mergeOne / autoMergePending), never this action's.
+      // The card stays in testing until that worker records the merge, so it can
+      // never be reported done ahead of it.
+      //
+      // T-185: arm the queued self-release BEFORE returning. With the merge tail
+      // gone this is immediate, which is exactly the point: the old tester is
+      // retired on its own turn's end instead of behind a 780 s action.
+      try {
+        if (stageAgents !== null && typeof stageAgents.markCallerReturned === 'function') {
+          stageAgents.markCallerReturned(callerAgentIdOf(context))
+        }
+      } catch (error) {}
+      return ok({ task: result.task, events: result.events, mergePending: true })
     }
     if (action === 'failTest' && candidateWorkflow && hasCandidate) {
       const discardStarted = Date.now()

@@ -1258,9 +1258,10 @@ export function createApi(ctx, options) {
     return decisionPolicyView(read)
   }
 
-  // A task can be merged by both the tester's passTest and the host sweep. The
-  // second caller must not take the stale branch and rebuild a candidate for a
-  // task that is already done; one in-process claim per task makes merging idempotent.
+  // T-257: a task can be merged by the explicit mergeRequest action and by the
+  // host sweep (passTest no longer merges). The second caller must not take the
+  // stale branch and rebuild a candidate for a task that is already done; one
+  // in-process claim per task makes merging idempotent.
   const mergingCandidates = new Set()
   const BOUNDED_TIMEOUT = Symbol('bounded-timeout')
   // T-146: worktree inventory (git worktree list) and the expensive dirty/merged
@@ -1440,6 +1441,41 @@ export function createApi(ctx, options) {
   }
 
   /**
+   * T-257: close the test generation a target drift invalidates.
+   *
+   * The passed round still names the tester that produced the verdict; the
+   * rebuilt candidate opens a NEW pending round (recordCandidate retest) that no
+   * longer names it. Releasing that tester BEFORE the reset is what keeps the
+   * board from ever showing "deliveredTo null + live tester" (T-254) and keeps
+   * one live tester per card: the new generation is started only after the old
+   * one is gone. When the release cannot be proven, the rebuild is refused and
+   * the card keeps its (still named) passed round, so the next sweep can retry
+   * instead of opening a round nobody owns.
+   */
+  async function releaseInvalidatedTester(task, id, deadlineAt, startedAt) {
+    if (stageAgents === null || typeof stageAgents.releaseTask !== 'function') return ok({})
+    const test = task === null || task === undefined ? null : task.test
+    const delivered = test === null || test === undefined ? null : test.deliveredTo
+    if (delivered === null || delivered === undefined || typeof delivered.id !== 'string' || delivered.id === '') return ok({})
+    const bounded = await boundedAwait(
+      () => stageAgents.releaseTask(task, { roles: ['tester'], reason: 'candidate rebuilt after target drift' }),
+      Math.max(1, deadlineAt - Date.now()),
+    )
+    if (bounded.timedOut === true) return actionTimeoutFailure('mergeTestedCandidate release invalidated tester', id, startedAt)
+    const released = bounded.value
+    if (released === null || released === undefined || released.ok !== true) {
+      return failure(
+        'tester-release-failed',
+        'the tester of the invalidated round (' + delivered.id + ') could not be released; the retest round was not opened',
+      )
+    }
+    if (Array.isArray(released.released) && released.released.length > 0) {
+      emitActivity(null, 'test-end', 'invalidated tester released before the retest', id, 'host')
+    }
+    return ok({ released: delivered.id })
+  }
+
+  /**
    * Merge the tester-accepted candidate. On a moved target the verdict is
    * invalidated: the old candidate is discarded, a new one is built from the
    * current target head, the test round resets and the tester is asked to retest.
@@ -1602,6 +1638,10 @@ export function createApi(ctx, options) {
         await discardRebuilt()
         return failure('action-abandoned', 'the merge queue turn for ' + id + ' was abandoned after the retest host check; nothing was recorded')
       }
+      // T-257: release the invalidated generation's tester BEFORE the reset write,
+      // so the new pending round is never opened behind a live old tester.
+      const invalidatedTester = await releaseInvalidatedTester(latestTask, id, deadlineAt, startedAt)
+      if (invalidatedTester.ok !== true) return invalidatedTester
       // T-156: the retest path records the SAME audit signals as a first build:
       // the candidate's base may already differ from the submitted base (that is
       // why the target moved), and the declaration may have changed meanwhile.

@@ -95,9 +95,11 @@ const taskAgents = {
 }
 // The candidate workflow is active (roles + merger), so approveReview really
 // builds a candidate and starts a tester — the paths that used to self-release.
-// A merge gate lets one check park a verdict action inside its merge tail: the
-// tester's self-release is already queued, but the action has not returned yet.
+// A merge gate lets a check park the HOST merge worker (never the verdict action
+// itself): T-257 moved the merge out of passTest, so the two turns are separate.
 let mergeGate = null
+// T-257: the merge no longer runs inside passTest. The count is what proves it.
+let mergeCalls = 0
 const merger = {
   async createCandidate(task, projectPath) {
     return {
@@ -109,6 +111,7 @@ const merger = {
     }
   },
   async mergeCandidate(task) {
+    mergeCalls += 1
     if (mergeGate !== null) {
       const gate = mergeGate
       await gate.ready
@@ -210,10 +213,21 @@ await check('passTest returns to its tester before the reconciler retires it', a
   state.activity.set(testerId, 'running')
   const verdict = await rig.api.perform('passTest', { id: passCard.id, evidence: 'checks pass', probes: [{ id: 'suite', command: 'node --test', exitCode: 0, tail: 'PASS 12/12' }] }, callerContext(testerId, 'tester-1'))
   assert.equal(verdict.ok, true, 'passTest: ' + JSON.stringify(verdict).slice(0, 900))
+  assert.equal(verdict.mergePending, true, 'passTest did not report the merge as pending')
+  assert.equal(mergeCalls, 0, 'passTest merged the candidate inline')
   const after = await taskById(passCard.id)
   assert.equal(after.test.status, 'passed', 'the tester verdict is still recorded')
-  assert.equal(after.merge.status, 'merged', 'the accepted candidate is still merged')
+  assert.equal(after.status, 'testing', 'the card ended before the merge worker ran')
+  assert.equal(after.merge.status, 'open', 'passTest closed the merge request itself')
   await assertDeferredThenRetired(testerId, 'passTest')
+  // The merge worker (the same mergeOne pipeline the host sweep drives) lands
+  // the accepted candidate in its own step, after the tester's action returned.
+  const mergedCard = await rig.action('mergeRequest', { id: passCard.id })
+  assert.equal(mergedCard.ok, true, 'mergeRequest: ' + JSON.stringify(mergedCard).slice(0, 900))
+  const done = await taskById(passCard.id)
+  assert.equal(done.status, 'done')
+  assert.equal(done.merge.status, 'merged')
+  assert.equal(mergeCalls, 1, 'the merge worker did not merge the accepted candidate exactly once')
 })
 
 // ── requestChanges (reviewer is the caller) ─────────────────────────────────
@@ -255,40 +269,61 @@ await check('failTest returns to its tester before the reconciler retires it', a
   await rig.action('block', { id: card.id, note: 'test cleanup' })
 })
 
-// ── T-185 review round 1: the wait window starts at action RETURN ───────────
-await check('a verdict action that outlives the whole timeout budget is never reaped in flight', async () => {
-  const card = await makeCard('slow pass')
+// ── T-257: the merge is a separate turn from the verdict ────────────────────
+//
+// The regression this replaces: passTest spent its whole 780 s budget inside the
+// merge/rebuild tail, so the tester stayed "running" behind its own tool call.
+// passTest now returns as soon as the verdict is durable, and the queued
+// self-release is armed at that return — never behind a merge worker.
+await check('passTest returns without waiting for the merge worker', async () => {
+  const card = await makeCard('decoupled pass')
   await submitCard(card)
   const approved = await rig.action('approveReview', { id: card.id, checked: [{ criterion: 'the card moves through the stage', method: 'read the board result', result: 'pass' }] })
   assert.equal(approved.ok, true, 'approveReview as user: ' + JSON.stringify(approved).slice(0, 700))
   const testing = await taskById(card.id)
+  assert.equal(testing.status, 'testing')
   const testerId = testing.test.deliveredTo.id
   state.activity.set(testerId, 'running')
+  const mergeCallsBefore = mergeCalls
+  const verdict = await rig.api.perform('passTest', { id: card.id, evidence: 'decoupled checks', probes: [{ id: 'suite', command: 'node --test', exitCode: 0, tail: 'PASS' }] }, callerContext(testerId, 'tester-3'))
+  assert.equal(verdict.ok, true, 'passTest: ' + JSON.stringify(verdict).slice(0, 900))
+  assert.equal(verdict.mergePending, true, 'passTest did not report the merge as pending')
+  assert.equal(mergeCalls, mergeCallsBefore, 'passTest entered the merge worker')
+  // The verdict returned: the self-release is queued and ARMED. The tester's turn
+  // is still running in this fake, so the release waits for its turn — it does
+  // not wait for a merge.
+  assert.ok(deferredReleaseIds().indexOf(testerId) >= 0, 'passTest did not queue the tester self-release')
+  const waiting = await reapDeferredReleases()
+  assert.ok(waiting.some((row) => row.agentId === testerId && row.outcome === 'waiting'), JSON.stringify(waiting))
+  assert.equal(state.interrupted.indexOf(testerId), -1, 'the armed release interrupted a running turn')
+  assert.equal(state.disposed.indexOf(testerId), -1, 'the tester was disposed before its turn ended')
+  assert.equal(state.live.has(testerId), true)
+  // A merge worker can be parked in the merge queue while the release completes:
+  // the two are independent turns now.
   let openGate = null
   const ready = new Promise((resolve) => { openGate = resolve })
   mergeGate = {
     ready: ready,
     result: (task) => ({ ok: true, status: 'merged', mergeCommit: 'slow-' + String(task.id), candidateRemoved: false, taskWorktreeRemoved: false }),
   }
-  const pending = rig.api.perform('passTest', { id: card.id, evidence: 'slow checks', probes: [{ id: 'suite', command: 'node --test', exitCode: 0, tail: 'PASS' }] }, callerContext(testerId, 'tester-3'))
-  // Wait until passTest queued the tester self-release and parked in its merge.
-  for (let attempt = 0; attempt < 600 && deferredReleaseIds().indexOf(testerId) < 0; attempt += 1) {
+  const pendingMerge = rig.action('mergeRequest', { id: card.id })
+  for (let attempt = 0; attempt < 200 && mergeCalls === mergeCallsBefore; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  assert.ok(deferredReleaseIds().indexOf(testerId) >= 0, 'passTest queues the tester self-release before merging')
-  // Jump far past every action/verify budget while the action is STILL running.
-  const inFlight = await reapDeferredReleases({ now: Date.now() + 6 * 60 * 60 * 1000 })
-  assert.ok(inFlight.some((row) => row.agentId === testerId && row.outcome === 'in-flight'), JSON.stringify(inFlight))
-  assert.equal(state.interrupted.indexOf(testerId), -1, 'the in-flight action was interrupted')
-  assert.equal(state.disposed.indexOf(testerId), -1, 'the tester was disposed before its tool result')
-  assert.equal(state.live.has(testerId), true)
+  assert.equal(mergeCalls, mergeCallsBefore + 1, 'the merge worker never reached the queue')
+  state.activity.set(testerId, 'inactive')
+  const reaped = await reapDeferredReleases()
+  assert.ok(reaped.some((row) => row.agentId === testerId && row.outcome === 'released'), JSON.stringify(reaped))
+  assert.equal(state.live.has(testerId), false, 'the parked merge held the tester release')
+  const stillTesting = await taskById(card.id)
+  assert.equal(stillTesting.status, 'testing', 'the merge wrote the board before its queue turn finished')
   openGate()
-  const verdict = await pending
+  const merged = await pendingMerge
   mergeGate = null
-  assert.equal(verdict.ok, true, 'passTest: ' + JSON.stringify(verdict).slice(0, 900))
-  assert.equal(state.disposed.indexOf(testerId), -1, 'the tester is only queued at return, never disposed in flight')
-  await assertDeferredThenRetired(testerId, 'slow passTest')
-  await rig.action('block', { id: card.id, note: 'test cleanup' })
+  assert.equal(merged.ok, true, 'mergeRequest: ' + JSON.stringify(merged).slice(0, 900))
+  const done = await taskById(card.id)
+  assert.equal(done.status, 'done')
+  assert.equal(done.merge.status, 'merged')
 })
 
 // ── the host tick is still wired to the reconciler ──────────────────────────
