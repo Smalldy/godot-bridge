@@ -3,6 +3,7 @@
 // plus hostCheck reuse on an unchanged candidate fingerprint.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createApi } from '../../plugin/task-center/api.mjs'
@@ -592,10 +593,23 @@ for (const outcome of ['conflict', 'failed']) {
   const beforePass = await candidateBoardTask(candidateCard.id)
   const candidateImplementer = beforePass.assignee
   assert.ok(candidateImplementer !== null && typeof candidateImplementer.session === 'string', 'the candidate card has no implementer')
+  // T-257: passTest records the verdict and returns mergePending; the merge (and
+  // therefore the conflict/failure) is the host merge worker's outcome. The
+  // mergeRequest action runs the same mergeOne pipeline the sweep drives.
   const candidatePassed = await candidateRig.action('passTest', { id: candidateCard.id })
+  const afterCandidatePass = await candidateBoardTask(candidateCard.id)
+  check('T-257 passTest ' + outcome + ' leaves the merge to the host worker', () => {
+    assert.equal(candidatePassed.ok, true, JSON.stringify(candidatePassed).slice(0, 900))
+    assert.equal(candidatePassed.mergePending, true, 'passTest did not report the merge as pending')
+    assert.equal(afterCandidatePass.status, 'testing', 'the verdict alone ended the card')
+    assert.equal(afterCandidatePass.test.status, 'passed')
+    assert.equal(afterCandidatePass.merge.status, 'open', 'passTest merged or closed the request itself')
+    assert.equal(afterCandidatePass.blockedReason, null)
+  })
+  const candidateMerged = await candidateRig.action('mergeRequest', { id: candidateCard.id })
   const candidateBlocked = await candidateBoardTask(candidateCard.id)
   check('a candidate merge ' + outcome + ' is recorded as a merge-* block', () => {
-    assert.equal(candidatePassed.ok, true, JSON.stringify(candidatePassed).slice(0, 900))
+    assert.equal(candidateMerged.ok, true, JSON.stringify(candidateMerged).slice(0, 900))
     assert.equal(candidateBlocked.status, 'blocked')
     assert.equal(candidateBlocked.blockedReason.code, 'merge-' + outcome)
     assert.equal(candidateBlocked.blockedReason.from, 'testing')
@@ -1175,6 +1189,187 @@ function createSweepRig(options) {
     assert.equal(afterSweep.test.deliveredTo.id, retested.test.deliveredTo.id, 'the recorded tester moved on its own')
   })
   rig.scheduler.dispose()
+}
+
+// ── T-257: passTest records the verdict; the host merge worker merges ───────
+//
+// The regression: passTest ran the merge — and on a moved target the rebuild,
+// the host verify and the retest-tester start — INSIDE the tester's own action.
+// A target drift parked that action for ~780 s while the old tester stayed
+// "running"; the retest reset the test round without a delivery and the old
+// tester was finally disposed from inside its own tool call (T-254).
+//
+// These checks drive the decoupled contract end to end:
+//   - passTest returns mergePending and never calls the merge/verify service;
+//   - the following sweep merges the accepted candidate (and a second sweep
+//     never merges it twice);
+//   - a target drift after passTest is owned by the sweep: the invalidated
+//     tester is released BEFORE the new test generation is recorded, and the
+//     new pending round NAMES its tester (never deliveredTo null + live tester).
+{
+  const PASS_RECORD = {
+    probes: [{ id: 'probe-a', command: 'node --test scripts/a.test.mjs', exitCode: 0, tail: 'PASS 12/12' }],
+  }
+
+  /** A testing card with an open merge request and a delivered tester. */
+  function testedCard(id) {
+    const stamp = '2026-11-20T00:00:00.000Z'
+    return {
+      id: id,
+      title: 'decoupled card ' + id,
+      status: 'testing',
+      kind: 'dev',
+      target: 'main',
+      base: HEX('c'),
+      branch: 'task/' + id + '-1',
+      commit: HEX('b'),
+      worktree: join(PROJECT, '.worktrees', id + '-1'),
+      ownerSession: 'session-lead',
+      writeFiles: [],
+      verify: { command: 'npm test', timeoutMs: 5000 },
+      verification: { probes: [{ id: 'probe-a', command: 'node --test scripts/a.test.mjs' }] },
+      review: { status: 'approved', attempt: 1 },
+      test: { status: 'pending', attempt: 1, deliveredTo: { name: 'tester-' + id, id: 'tester-' + id, at: stamp } },
+      merge: { status: 'open', base: HEX('c'), head: HEX('b'), target: 'main', mergeCommit: HEX('b'), actualFiles: [] },
+      history: [],
+      createdAt: stamp,
+      updatedAt: stamp,
+    }
+  }
+
+  function performOn(rigInstance, agentId, name, action, payload) {
+    return rigInstance.api.perform(action, payload, { projectPath: PROJECT, by: '@' + name, role: 'agent', agent: { id: agentId, name: name } })
+  }
+
+  // A. passTest returns mergePending; the NEXT sweep merges, exactly once.
+  {
+    const taskAgents = createFakeTaskAgents({ live: ['tester-T-950'] })
+    const merger = recordingMerger()
+    const rig = createSweepRig({ taskAgents: taskAgents, merger: merger, cards: [testedCard('T-950')] })
+    const startedAt = Date.now()
+    const passed = await performOn(rig, 'tester-T-950', 'tester-x', 'passTest', Object.assign({ id: 'T-950' }, PASS_RECORD))
+    const passElapsed = Date.now() - startedAt
+    const afterPass = await rig.card('T-950')
+
+    check('T-257 passTest records the verdict and returns mergePending without merging', () => {
+      assert.equal(passed.ok, true, JSON.stringify(passed).slice(0, 900))
+      assert.equal(passed.mergePending, true, 'passTest did not report the merge as pending')
+      assert.equal(passed.task.status, 'testing', 'passTest ended the card ahead of the merge')
+      assert.equal(passed.task.test.status, 'passed')
+      assert.equal(merger.calls.filter((call) => call.kind === 'mergeCandidate').length, 0, 'passTest merged the candidate synchronously')
+      assert.equal(rig.subprocess.calls.length, 0, 'passTest ran the host verify')
+      assert.equal(afterPass.status, 'testing')
+      assert.equal(afterPass.merge.status, 'open')
+      assert.equal(afterPass.test.deliveredTo.id, 'tester-T-950')
+      assert.ok(passElapsed < 2000, 'passTest took ' + String(passElapsed) + 'ms')
+    })
+
+    const sweep = await rig.api.autoMergePending(PROJECT)
+    const mergedCard = await rig.card('T-950')
+    check('T-257 the host sweep merges the accepted candidate after passTest', () => {
+      assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 700))
+      assert.equal(merger.calls.filter((call) => call.kind === 'mergeCandidate').length, 1, 'mergeCandidate calls: ' + JSON.stringify(merger.calls))
+      assert.equal(mergedCard.status, 'done')
+      assert.equal(mergedCard.merge.status, 'merged')
+      assert.equal(mergedCard.phase, null)
+    })
+
+    const again = await rig.api.autoMergePending(PROJECT)
+    const stillDone = await rig.card('T-950')
+    check('T-257 a second sweep never merges the same candidate twice', () => {
+      assert.equal(again.ok, true, JSON.stringify(again).slice(0, 700))
+      assert.equal(merger.calls.filter((call) => call.kind === 'mergeCandidate').length, 1, 'duplicate merge: ' + JSON.stringify(merger.calls))
+      assert.equal(stillDone.status, 'done')
+    })
+    rig.scheduler.dispose()
+  }
+
+  // B. target drift after passTest: the sweep rebuilds, releases the invalidated
+  //    tester, then records the new generation's tester.
+  {
+    const taskAgents = createFakeTaskAgents({ live: ['tester-T-951'] })
+    const calls = []
+    const merger = {
+      calls: calls,
+      async createCandidate(task) {
+        calls.push({ kind: 'createCandidate', id: String(task.id) })
+        return { ok: true, path: join(PROJECT, '.worktrees', 'test-' + String(task.id)), base: HEX('c'), head: 'rebuilt-' + String(task.id), target: 'main', actualFiles: [] }
+      },
+      async mergeCandidate(task) {
+        calls.push({ kind: 'mergeCandidate', id: String(task.id) })
+        // The queue saw the target move under the tested candidate.
+        return { ok: true, status: 'stale' }
+      },
+      async discardCandidate(task) {
+        calls.push({ kind: 'discardCandidate', id: String(task.id) })
+        return { ok: true }
+      },
+    }
+    const rig = createSweepRig({ taskAgents: taskAgents, merger: merger, cards: [testedCard('T-951')] })
+    const passed = await performOn(rig, 'tester-T-951', 'tester-y', 'passTest', Object.assign({ id: 'T-951' }, PASS_RECORD))
+    // Production records the tester's own release as a DEFERRED self-release, so
+    // its turn may still be finishing when the merge worker runs. Model that
+    // window: the invalidated tester is live again when the sweep starts.
+    taskAgents.live.add('tester-T-951')
+    const afterPass = await rig.card('T-951')
+
+    check('T-257 passTest never runs the drift merge/verify/rebuild itself', () => {
+      assert.equal(passed.ok, true, JSON.stringify(passed).slice(0, 900))
+      assert.equal(passed.mergePending, true)
+      assert.equal(calls.filter((call) => call.kind === 'mergeCandidate').length, 0, 'passTest ran the merge queue')
+      assert.equal(calls.filter((call) => call.kind === 'createCandidate').length, 0, 'passTest rebuilt the candidate')
+      assert.equal(rig.subprocess.calls.length, 0, 'passTest ran the retest host verify')
+      assert.equal(afterPass.status, 'testing')
+      assert.equal(afterPass.merge.status, 'open')
+    })
+
+    const sweep = await rig.api.autoMergePending(PROJECT)
+    const retested = await rig.card('T-951')
+    const starts = taskAgents.calls.filter((call) => call.kind === 'startTester' && call.taskId === 'T-951')
+    check('T-257 the merge worker owns the drift retest and releases the invalidated tester', () => {
+      assert.equal(sweep.ok, true, JSON.stringify(sweep).slice(0, 900))
+      assert.equal(calls.filter((call) => call.kind === 'mergeCandidate').length, 1)
+      assert.equal(calls.filter((call) => call.kind === 'discardCandidate').length, 1)
+      assert.equal(calls.filter((call) => call.kind === 'createCandidate').length, 1)
+      // The invalidated generation's tester is gone before the new round exists.
+      assert.equal(taskAgents.live.has('tester-T-951'), false, 'the invalidated tester was left live behind the new round')
+      // The new generation is a pending round that NAMES its tester.
+      assert.equal(retested.test.status, 'pending')
+      assert.equal(retested.test.attempt, 2, 'the retest did not open a new test generation')
+      assert.ok(retested.test.deliveredTo !== null && retested.test.deliveredTo !== undefined, 'the retest round has no tester recorded (deliveredTo null)')
+      assert.notEqual(retested.test.deliveredTo.id, 'tester-T-951')
+      assert.equal(starts.length, 1, 'startTester calls: ' + JSON.stringify(starts.map((call) => call.agentId)))
+      assert.equal(retested.test.deliveredTo.id, starts[0].agentId)
+      assert.equal(retested.test.deliveredTo.generation, 1, 'the retest delivery has no generation')
+      assert.equal(taskAgents.live.has(starts[0].agentId), true, 'the retest tester is not live')
+      assert.equal(rig.subprocess.calls.length, 1, 'the retest host verify did not run exactly once')
+      assert.ok(!(retested.test.deliveredTo === null && taskAgents.live.has('tester-T-951')), 'deliveredTo null + live old tester')
+    })
+
+    const again = await rig.api.autoMergePending(PROJECT)
+    const afterAgain = await rig.card('T-951')
+    check('T-257 a pending retest round is not merged again by a later sweep', () => {
+      assert.equal(again.ok, true, JSON.stringify(again).slice(0, 700))
+      assert.equal(calls.filter((call) => call.kind === 'mergeCandidate').length, 1, 'duplicate merge while the retest round is pending')
+      assert.equal(afterAgain.test.status, 'pending')
+      assert.equal(afterAgain.test.deliveredTo.id, starts[0].agentId, 'a later sweep replaced the retest tester')
+    })
+    rig.scheduler.dispose()
+  }
+
+  // C. the decoupling is structural: passTest's module no longer references the
+  //    merge/verify pipeline it used to drive.
+  {
+    const source = readFileSync(new URL('../../plugin/task-center/actions/test-verdicts.mjs', import.meta.url), 'utf8')
+    const block = source.slice(source.indexOf("if (action === 'passTest') {"), source.indexOf("if (action === 'failTest' && candidateWorkflow"))
+    check('T-257 passTest has no synchronous merge/verify call in its module', () => {
+      assert.ok(block.length > 0, 'the passTest return block was not found')
+      assert.ok(block.indexOf('mergePending: true') >= 0, 'the passTest return does not report mergePending')
+      assert.ok(block.indexOf('markCallerReturned') >= 0, 'passTest does not arm its queued self-release before returning')
+      assert.equal(block.indexOf('mergeTestedCandidate'), -1, 'the passTest block still runs the merge pipeline')
+      assert.equal(block.indexOf('normaliseVerify'), -1, 'the passTest block still sizes a verify budget')
+    })
+  }
 }
 
 const failedChecks = checks.filter((row) => !row.ok)

@@ -915,6 +915,13 @@ export function recordCandidate(board, id, candidate, now, options) {
     // T-201 T25: a target drift retest is a transition of the testing state. The
     // table checks the card really is a testing card with an open request; a
     // wrong call is a typed refusal instead of a silent forced status.
+    //
+    // T-257: the previous round's delivery is deliberately NOT carried over: the
+    // new generation is a NEW test round and the host merge worker has already
+    // released the tester the old round named (releaseInvalidatedTester) before
+    // this reset, then records the new generation's tester through the stage
+    // coordinator. Keeping the old id here would leave a dead delivery on the
+    // new round (T-254).
     const entered = enterState(task, 'targetDriftRetest', { task: task, actor: 'host' }, now)
     if (entered.ok !== true) return failure(entered.code, entered.message)
     const previous = task.test === null || task.test === undefined ? null : task.test
