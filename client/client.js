@@ -6037,6 +6037,19 @@ const createTaskStore = (function () {
  *     unchanged. Without `uiWorkspace` the rows are disabled and a note says
  *     why, rather than silently dropping the entries.
  *
+ * T-261 — the stage row says WHY it has no session:
+ *
+ *   - a TEST round waiting for its tester (`waitingReason='awaiting-tester'`), a
+ *     failed delivery (`delivery-failed`), and a PASSED round waiting for the
+ *     merge worker now render as those states instead of a blanket "未分配";
+ *   - a row WITHOUT a session shows the state in the name slot (no id is minted)
+ *     and the round's status in the pill. A row WITH a real session keeps the
+ *     agent's name — which is the normal shape for a passed round, because the
+ *     tester's deliveredTo stays — and puts the state in the pill ("合并中",
+ *     "等待测试", "投递失败"). Both shapes are tested;
+ *   - the "open conversation" action still requires a REAL recorded session: a
+ *     no-session state row has no id to open and keeps the button disabled.
+ *
  * T-227 — a tab follows the board by itself:
  *
  *   - the body used to only SUBSCRIBE to the shared store, so a tab opened
@@ -6118,6 +6131,15 @@ const AGENT_TAB_COPY = {
 		agentStageNoSessionHint: '这个阶段还没有会话',
 		agentStageUnavailable: '不可用',
 		agentStageNoWorkspace: '当前宿主没有切换会话的服务，三行阶段入口都不可用',
+		// T-261: the TEST row names WHY it has no session instead of a blanket
+		// "未分配": a round waiting for its tester, a delivery the host failed to
+		// land, or a passed round waiting for the merge worker.
+		agentStageWaitingTester: '等待测试',
+		agentStageWaitingTesterHint: '测试轮次还没有可确认的 tester；宿主会继续投递，不会另起一个',
+		agentStageDeliveryFailed: '投递失败',
+		agentStageDeliveryFailedHint: '宿主投递 tester 失败，正在按退避重试；也可以人工刷新这一轮',
+		agentStageMerging: '合并中',
+		agentStageMergingHint: '测试已通过，等待宿主合并；这一轮没有新的阶段会话',
 		agentTabSwitchNote: '切到子代理后，右侧栏属于子代理会话，本会话的标签不会跟随',
 	},
 	en: {
@@ -6140,6 +6162,14 @@ const AGENT_TAB_COPY = {
 		agentStageNoSessionHint: 'No session for this stage yet',
 		agentStageUnavailable: 'Unavailable',
 		agentStageNoWorkspace: 'This host cannot switch conversations, so the three stage entries are disabled',
+		// T-261: the TEST row names WHY it has no session instead of a blanket
+		// "Not assigned".
+		agentStageWaitingTester: 'Waiting for tester',
+		agentStageWaitingTesterHint: 'The test round has no confirmable tester yet; the host keeps delivering instead of starting a second one',
+		agentStageDeliveryFailed: 'Delivery failed',
+		agentStageDeliveryFailedHint: 'The host could not deliver a tester; it retries with a backoff, or refresh this round',
+		agentStageMerging: 'Merging',
+		agentStageMergingHint: 'The test passed and the host merge is pending; this round has no new stage session',
 		agentTabSwitchNote: 'After the switch the sidebar belongs to the subagent session; this session\'s tabs do not follow',
 	},
 }
@@ -6164,6 +6194,12 @@ const AGENT_TAB_CSS =
 	'.gbt-agenttabstagelabel{flex:none;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary)}\n' +
 	'.gbt-agenttabstagename{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}\n' +
 	'.gbt-agenttabstagenone{font-weight:400;color:var(--dsw-alias-label-tertiary)}\n' +
+	// T-261: a TEST row without a session can name its state instead of "未分配".
+	// The tone uses the same panel tokens the status pills use.
+	'.gbt-agenttabstagestate{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:600}\n' +
+	'.gbt-agenttabstage[data-agent-stage-state="waiting-tester"] .gbt-agenttabstagestate{color:var(--dsw-alias-state-warn-label)}\n' +
+	'.gbt-agenttabstage[data-agent-stage-state="delivery-failed"] .gbt-agenttabstagestate{color:var(--dsw-alias-state-error-primary)}\n' +
+	'.gbt-agenttabstage[data-agent-stage-state="merging"] .gbt-agenttabstagestate{color:var(--dsw-alias-label-secondary)}\n' +
 	'.gbt-agenttabstage .gbt-pill{flex:none;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n' +
 	'.gbt-agenttabstagebtn{flex:none;height:22px;padding:0 8px;border:0.5px solid var(--dsw-alias-border-l4);border-radius:6px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}\n' +
 	'.gbt-agenttabstagebtn:hover:not(:disabled){background:var(--dsw-alias-bg-module-platform)}\n' +
@@ -6315,6 +6351,45 @@ const AGENT_STAGE_ROWS = [
 	{ stage: 'test', labelKey: 'agentStageTest' },
 ]
 
+// T-261: the reasons a TEST row can have no session that are NOT "not assigned".
+// Each state names the host situation the board recorded, so the row stops
+// collapsing "waiting for a tester", "the delivery failed" and "the merge worker
+// owns it" into one grey word.
+const AGENT_STAGE_STATES = {
+	// tone: the panel status-pill token the pill uses when this state is shown.
+	'waiting-tester': { labelKey: 'agentStageWaitingTester', hintKey: 'agentStageWaitingTesterHint', tone: 'pending' },
+	'delivery-failed': { labelKey: 'agentStageDeliveryFailed', hintKey: 'agentStageDeliveryFailedHint', tone: 'failed' },
+	merging: { labelKey: 'agentStageMerging', hintKey: 'agentStageMergingHint', tone: 'testing' },
+}
+
+/**
+ * T-261: WHY the TEST row has no session, or null for a plain "not assigned".
+ *
+ * The board's own words drive it, in priority order:
+ *   - `waitingReason='awaiting-tester'` — the round waits for a tester the host
+ *     can confirm (the coordinator's own marker);
+ *   - `waitingReason='delivery-failed'` — the host tried and failed; a typed wait,
+ *     retried with a backoff;
+ *   - the merge phase — a PASSED round with an open request, owned by the merge
+ *     worker: no new stage child is coming for it.
+ * Only the test row has states: the develop/review rows keep their existing
+ * "not assigned" vocabulary.
+ */
+function stageStateOf(task, stage) {
+	if (isRecord(task) !== true || stage !== 'test') return null
+	// Only a card IN testing has a live test round; a done/blocked card keeps the
+	// historical agent identity its rows always showed.
+	if (textOf(task.status) !== 'testing') return null
+	const waiting = textOf(task.waitingReason)
+	if (waiting === 'awaiting-tester') return 'waiting-tester'
+	if (waiting === 'delivery-failed') return 'delivery-failed'
+	if (textOf(task.phase) === 'merge') return 'merging'
+	const test = isRecord(task.test) ? task.test : null
+	const merge = isRecord(task.merge) ? task.merge : null
+	if (test !== null && test.status === 'passed' && merge !== null && merge.status === 'open') return 'merging'
+	return null
+}
+
 function stageSessionsOf(task) {
 	const card = isRecord(task) ? task : null
 	return AGENT_STAGE_ROWS.map(function (row) {
@@ -6324,7 +6399,10 @@ function stageSessionsOf(task) {
 			else if (row.stage === 'review') session = reviewSessionOf(card)
 			else session = testSessionOf(card)
 		}
-		return { stage: row.stage, labelKey: row.labelKey, session: session }
+		// The state is carried for EVERY row; the renderer decides where it goes: the
+		// name slot when there is no session (replacing "not assigned"), the pill when
+		// a real session already names the agent (a passed round keeps its tester).
+		return { stage: row.stage, labelKey: row.labelKey, session: session, state: stageStateOf(card, row.stage) }
 	})
 }
 
@@ -7019,10 +7097,21 @@ function createAgentSidebar(deps) {
 		function stageRowOf(row) {
 			const session = row.session
 			const hasSession = session !== null
+			// T-261: a TEST row without a session names the host state it is in
+			// ("waiting for a tester" / "delivery failed" / "merging") instead of a
+			// blanket "not assigned". The pill then shows the ROUND's own status, so
+			// the row carries the delivery state and the test state, not one word.
+			const state = row.state === undefined || row.state === null ? null : row.state
+			const stateCopy = state !== null && AGENT_STAGE_STATES[state] !== undefined ? AGENT_STAGE_STATES[state] : null
+			const testRecord = isRecord(card) && isRecord(card.test) ? card.test : null
+			const roundStatus = testRecord !== null && typeof testRecord.status === 'string' && testRecord.status !== '' ? testRecord.status : 'pending'
+			const roundPill = roundStatus === 'passed' ? { tone: 'passed', labelKey: 'testPassed' } : roundStatus === 'failed' ? { tone: 'failed', labelKey: 'testFailed' } : { tone: 'pending', labelKey: 'testPending' }
 			const stageInfo = hasSession ? agentInfoOf(view, session, t, now, selectors, taskId) : null
 			const canOpen = hasSession && workspace !== null
 			const buttonTitle = hasSession === false
-				? t('agentStageNoSessionHint')
+				? stateCopy !== null
+					? t(stateCopy.hintKey)
+					: t('agentStageNoSessionHint')
 				: workspace === null
 					? t('agentStageNoWorkspace')
 					: t('agentStageOpenHint')
@@ -7034,6 +7123,8 @@ function createAgentSidebar(deps) {
 					'data-agent-stage': row.stage,
 					'data-agent-stage-has-session': hasSession ? 'true' : 'false',
 					'data-agent-stage-session': hasSession ? session : '',
+					// T-261: '' for a plain not-assigned row; otherwise the recorded state.
+					'data-agent-stage-state': state === null ? '' : state,
 					// T-241: 'tree' is a live member, 'record' is a card delivery the
 					// active-only tree no longer carries (history), 'none' is no session.
 					'data-agent-stage-source': hasSession ? stageInfo.stageSource : 'none',
@@ -7041,20 +7132,57 @@ function createAgentSidebar(deps) {
 				h('span', { key: 'stage', className: 'gbt-agenttabstagelabel' }, t(row.labelKey)),
 				hasSession
 					? h('b', { key: 'name', className: 'gbt-agenttabstagename', title: stageInfo.name }, stageInfo.name)
-					: h('span', { key: 'name', className: 'gbt-agenttabstagename gbt-agenttabstagenone', title: t('agentStageNoSessionHint') }, t('agentStageNoSession')),
+					: stateCopy !== null
+						? h(
+							'b',
+							{
+								key: 'name',
+								className: 'gbt-agenttabstagename gbt-agenttabstagestate',
+								'data-agent-stage-state-label': state,
+								title: t(stateCopy.hintKey),
+							},
+							t(stateCopy.labelKey),
+						)
+						: h('span', { key: 'name', className: 'gbt-agenttabstagename gbt-agenttabstagenone', title: t('agentStageNoSessionHint') }, t('agentStageNoSession')),
 				hasSession
-					? h(
-						'span',
-						{
-							key: 'status',
-							className: 'gbt-pill',
-							'data-status': stageInfo.statusPill,
-							'data-agent-stage-status': stageInfo.status,
-							title: stageInfo.status === 'history' ? t('agentHistoryHint') : undefined,
-						},
-						t(stageInfo.statusLabelKey),
-					)
-					: h('span', { key: 'status', className: 'gbt-pill', 'data-status': 'inactive', 'data-agent-stage-status': 'none' }, t('agentStageUnavailable')),
+					? stateCopy !== null
+						? h(
+							'span',
+							{
+								key: 'status',
+								className: 'gbt-pill',
+								'data-status': stateCopy.tone,
+								'data-agent-stage-status': state,
+								'data-agent-stage-state-pill': state,
+								title: t(stateCopy.hintKey),
+							},
+							t(stateCopy.labelKey),
+						)
+						: h(
+							'span',
+							{
+								key: 'status',
+								className: 'gbt-pill',
+								'data-status': stageInfo.statusPill,
+								'data-agent-stage-status': stageInfo.status,
+								title: stageInfo.status === 'history' ? t('agentHistoryHint') : undefined,
+							},
+							t(stageInfo.statusLabelKey),
+						)
+					: stateCopy !== null
+						? h(
+							'span',
+							{
+								key: 'status',
+								className: 'gbt-pill',
+								'data-status': roundPill.tone,
+								'data-agent-stage-status': roundStatus,
+								'data-agent-stage-round': roundStatus,
+								title: t(stateCopy.hintKey),
+							},
+							t(roundPill.labelKey),
+						)
+						: h('span', { key: 'status', className: 'gbt-pill', 'data-status': 'inactive', 'data-agent-stage-status': 'none' }, t('agentStageUnavailable')),
 				h(
 					'button',
 					{
@@ -7488,6 +7616,7 @@ module.exports = {
 	AGENT_TAB_CSS,
 	agentSessionOf,
 	stageSessionsOf,
+	stageStateOf,
 	agentInfoOf,
 	createAgentSidebar,
 	available,

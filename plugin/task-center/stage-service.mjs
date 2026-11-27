@@ -8,7 +8,7 @@
  * tree even when this process lost the handle (plugin reload, block, retry).
  */
 
-import { deferReleaseAgent, markDeferredReleaseReturned, reapDeferredReleases, releaseAgent } from './task-agents.mjs'
+import { agentNameFor, deferReleaseAgent, markDeferredReleaseReturned, reapDeferredReleases, releaseAgent } from './task-agents.mjs'
 
 const ALL_ROLES = Object.freeze(['worker', 'reviewer', 'tester'])
 
@@ -24,6 +24,39 @@ function rolesOf(options) {
     if (ALL_ROLES.indexOf(role) >= 0 && roles.indexOf(role) < 0) roles.push(role)
   }
   return roles.length === 0 ? ALL_ROLES.slice() : roles
+}
+
+/** The task-id slug `agentNameFor` builds a child name from (task-agents' slug). */
+function taskSlugOf(taskId) {
+  const slugged = String(taskId === undefined || taskId === null ? '' : taskId)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 18)
+  return slugged === '' ? 'task' : slugged
+}
+
+/**
+ * T-261: does an agent NAME belong to this card in this role?
+ *
+ * A stage child is named `<role>-<task slug>-<token>`, and the slug inside a
+ * generated name is TRIMMED to that name's token length — so the only safe test
+ * is to rebuild the name from the token parsed out of it (the same rule
+ * task-agents use when a release scans the tree). Comparing raw prefixes would
+ * let T-1 claim the children of T-1-extra. Names are compared case-insensitively:
+ * a host catalog row may keep a Session's original casing.
+ */
+export function stageChildNameMatches(role, taskId, name) {
+  if (typeof name !== 'string' || name === '') return false
+  const lowered = name.toLowerCase()
+  if (lowered.indexOf(role + '-') !== 0) return false
+  const rest = lowered.slice(role.length + 1)
+  if (rest === taskSlugOf(taskId)) return true
+  const cut = rest.lastIndexOf('-')
+  if (cut <= 0) return false
+  const token = rest.slice(cut + 1)
+  if (token === '') return false
+  return agentNameFor(role, taskId, token).toLowerCase() === lowered
 }
 
 function recordedIdsOf(task, roles) {
@@ -61,6 +94,9 @@ export function createStageService(options) {
       },
       async drainDeferredReleases() { return [] },
       markCallerReturned() { return false },
+      async liveStageChildren() {
+        return { ok: false, code: 'agent-runtime-unavailable', message: 'no task-agent runtime', rows: null }
+      },
     }
   }
   /** The stage child a card's round recorded, or null. */
@@ -102,6 +138,51 @@ export function createStageService(options) {
       ids.add(String(row.id))
     }
     return ids
+  }
+
+  /**
+   * T-261: the live stage children of ONE card, WITH their names.
+   *
+   * The orphan reconciler needs more than "some id is live": a child may only be
+   * adopted for a round when its NAME proves it is that card's child in that
+   * role. This is the same list read `liveChildIds` already pays for, kept
+   * separate so the release path never starts depending on a name it does not
+   * need.
+   *
+   * `rows: null` means "cannot tell" (no runtime, no owning Session, an
+   * unreadable catalog) — never read as "no child". The DSH catalog is
+   * append-only, so a DISPOSED child stays a row with activity:'inactive': those
+   * rows are returned too (the caller filters), because that is the only proof
+   * the reconciler can get that a recorded delivery's child terminated.
+   */
+  async function liveStageChildren(task, kind) {
+    if (agents === null || agents === undefined) {
+      return { ok: false, code: 'agent-runtime-unavailable', message: 'no task-agent runtime', rows: null }
+    }
+    const rootId = task !== null && task !== undefined && typeof task.ownerSession === 'string' && task.ownerSession !== '' ? task.ownerSession : null
+    if (rootId === null) return { ok: false, code: 'no-root', message: 'the card names no owning Session', rows: null }
+    let rows = null
+    try {
+      if (typeof agents.listAgentsFor === 'function') rows = await agents.listAgentsFor(rootId)
+      else if (typeof agents.listFor === 'function') rows = await agents.listFor(rootId)
+    } catch (error) {
+      rows = null
+    }
+    if (Array.isArray(rows) === false) return { ok: false, code: 'agent-tree-unavailable', message: 'the agent tree did not answer for ' + rootId, rows: null }
+    const taskId = task !== null && task !== undefined && task.id !== undefined && task.id !== null ? String(task.id) : ''
+    const children = []
+    for (const row of rows) {
+      if (row === null || row === undefined) continue
+      const id = row.id !== undefined ? row.id : row.sessionId
+      if (id === undefined || id === null || String(id) === '') continue
+      if (stageChildNameMatches(kind, taskId, row.name) === false) continue
+      children.push({
+        id: String(id),
+        name: typeof row.name === 'string' && row.name !== '' ? row.name : null,
+        activity: row.activity === undefined || row.activity === null ? null : String(row.activity),
+      })
+    }
+    return { ok: true, rows: children }
   }
 
   /**
@@ -235,6 +316,9 @@ export function createStageService(options) {
   return {
     available: true,
     startReviewer(task, brief, extra) { return start('reviewer', task, brief, extra) },
+    liveStageChildren(task, kind) {
+      return liveStageChildren(task, kind)
+    },
     startTester(task, brief, extra) { return start('tester', task, brief, extra) },
     async release(agentId, options) {
       if (typeof agentId !== 'string' || agentId === '') return false
