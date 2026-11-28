@@ -207,8 +207,6 @@ export function registerTaskRoutes(ctx, options) {
       // derived event key), independent of the board's numeric seq.
       const activitySinceRaw = url === null ? null : url.searchParams.get('activitySince')
       const activitySince = activitySinceRaw === null || activitySinceRaw === '' ? null : String(activitySinceRaw)
-      // First paint: board/counts only. The panel asks for the full snapshot next.
-      const core = url !== null && url.searchParams.get('core') === '1'
       // T-210: `light=1` is the SPLIT first paint — board + counts + dispatch AND
       // the light project/session scope, while every host inventory (agent tree,
       // worktrees, environment, activity timeline, roles, decision policy,
@@ -224,7 +222,6 @@ export function registerTaskRoutes(ctx, options) {
         // participant's workspace on the hot state path.
         resolveSessionProjects: false,
         doneLimit: 30,
-        core: core,
         light: light,
         timings: timings,
         since: Number.isFinite(since) ? since : null,

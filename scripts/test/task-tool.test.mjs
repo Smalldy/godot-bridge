@@ -499,6 +499,13 @@ check('create is not concurrency safe', rig.tool.isConcurrencySafe({ action: 'cr
     Object.keys(asked).length > 8 && JSON.stringify(asked) !== '{}' && typeof asked.error === 'string' && asked.error !== '',
     JSON.stringify(asked).slice(0, 300),
   )
+  // T-271: the retired `team` field is gone from the envelope; `nextStep` stays
+  // (null here, but the key is part of the contract the model reads).
+  check(
+    'T-271 a refusal envelope carries nextStep and no team field',
+    Object.prototype.hasOwnProperty.call(asked, 'nextStep') && asked.nextStep === null && Object.prototype.hasOwnProperty.call(asked, 'team') === false && asked.team === undefined,
+    JSON.stringify({ keys: Object.keys(asked), team: asked.team, nextStep: asked.nextStep }),
+  )
   const repeated = await contractRig.tool.execute(body, { agent: who })
   check('T-207 a repeated tool create reuses the SAME decision id', repeated.decisionId === asked.decisionId && repeated.next.decisionId === asked.decisionId, JSON.stringify({ first: asked.decisionId, repeated: repeated.decisionId }))
   const pending = await contractRig.api.decisions.pending(contractRig.project)
@@ -531,6 +538,7 @@ check('create is not concurrency safe', rig.tool.isConcurrencySafe({ action: 'cr
     plain.code === 'unknown-action' && plain.waitForUser === false && plain.retryable === false && plain.decisionId === null && plain.next === null,
     JSON.stringify(plain),
   )
+  check('T-271 a plain refusal also stays team-free and keeps nextStep', plain.team === undefined && Object.prototype.hasOwnProperty.call(plain, 'nextStep'), JSON.stringify({ keys: Object.keys(plain), team: plain.team }))
 
   // Empty-object regression: an api that answers nothing must produce a typed
   // refusal, never `{}` — a caller must not read `{}` as "maybe it worked".
@@ -548,8 +556,37 @@ check('create is not concurrency safe', rig.tool.isConcurrencySafe({ action: 'cr
     Object.keys(empty).length > 8 && JSON.stringify(empty) !== '{}' && empty.code === 'empty-result' && empty.waitForUser === false && empty.retryable === false && empty.decisionId === null,
     JSON.stringify(empty),
   )
+  check('T-271 the empty-result envelope is team-free and declares nextStep', empty.team === undefined && Object.prototype.hasOwnProperty.call(empty, 'nextStep') && empty.nextStep === null, JSON.stringify({ keys: Object.keys(empty), team: empty.team }))
+
+  // T-271: even if an older API answer still carried a `team` object, the tool
+  // envelope drops it — while the actionable `nextStep` reaches the model intact.
+  const legacyRig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents() })
+  legacyRig.ctx.tools = {
+    register(tool) {
+      legacyRig.tool = tool
+      return tool
+    },
+  }
+  registerTaskTool(legacyRig.ctx, {
+    api: {
+      perform: async () => ({
+        ok: false,
+        code: 'no-project-bound',
+        message: 'no project is bound to this session',
+        team: { label: 'legacy team', failed: false },
+        nextStep: { code: 'open-owning-session', message: 'open the board from the session that owns it' },
+      }),
+    },
+  })
+  const scoped = await legacyRig.tool.execute({ action: 'board' }, { agent: who })
+  check(
+    'T-271 a refusal keeps nextStep and never forwards the retired team field',
+    scoped.code === 'no-project-bound' && scoped.nextStep !== null && scoped.nextStep.code === 'open-owning-session' && scoped.team === undefined && Object.prototype.hasOwnProperty.call(scoped, 'team') === false,
+    JSON.stringify(scoped),
+  )
   contractRig.scheduler.dispose()
   emptyRig.scheduler.dispose()
+  legacyRig.scheduler.dispose()
 }
 
 // ── T-220: the tool answer is lossless JSON ────────────────────────────────
