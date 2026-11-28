@@ -332,6 +332,19 @@ check(
     JSON.stringify({ total: payload.total, active: payload.active, counts: payload.counts }),
   )
   check('T-236 ...and names the paths it probed', payload.requested === null, JSON.stringify(payload.requested))
+  // T-270: the client sends one `path=` per checkout and never `paths=`. The
+  // comma alias had no consumer; it must stay gone so there is exactly ONE way
+  // to name the checkouts a probe asks about.
+  const named = await call(surface, WORKTREES_PATH + '?path=' + encodeURIComponent('C:/tmp/T-270-named'), {})
+  const namedPayload = named.json()
+  check(
+    'T-270 the route reads the repeated path= parameter',
+    namedPayload.ok === true && Array.isArray(namedPayload.requested) && namedPayload.requested.length === 1 && namedPayload.requested[0].endsWith('t-270-named'),
+    JSON.stringify(namedPayload.requested),
+  )
+  const aliased = await call(surface, WORKTREES_PATH + '?paths=' + encodeURIComponent('C:/tmp/T-270-named,C:/tmp/T-270-other'), {})
+  const aliasedPayload = aliased.json()
+  check('T-270 the retired ?paths= comma alias is not parsed', aliasedPayload.ok === true && aliasedPayload.requested === null, JSON.stringify(aliasedPayload.requested))
 }
 
 // ── T-236: the activity timeline has its OWN cursored endpoint ──────────────

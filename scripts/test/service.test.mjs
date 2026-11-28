@@ -17,7 +17,6 @@ import {
   createTask,
   dependencyInfo,
   deleteTask,
-  detail,
   expireLeases,
   failTest,
   findTask,
@@ -33,10 +32,14 @@ import {
   retryTask,
   setDispatch,
   submitTask,
-  summary as taskSummary,
   unblockTask,
   updateTask,
 } from '../../plugin/task-center/service.mjs'
+import * as serviceModel from '../../plugin/task-center/service.mjs'
+// T-230: the read views live in the FROZEN read model; T-270 removed the thin
+// service.summary / service.detail delegations (no production importer), so the
+// tests read the builders the server actually uses.
+import { buildTaskDetail as detail, buildTaskSummary as taskSummary } from '../../plugin/task-center/read-model.mjs'
 
 let failures = 0
 function check(label, condition, detail) {
@@ -46,6 +49,13 @@ function check(label, condition, detail) {
 const T0 = Date.parse('2026-01-01T00:00:00.000Z')
 const at = (offset) => T0 + (offset === undefined ? 0 : offset)
 const base = () => emptyBoard(T0)
+// T-270: these compatibility exports had NO production importer (T-267). The
+// read model is the only card vocabulary, the state machine is the only executor
+// retirement path and recordDispatch is the only dispatch write; pin the removal
+// so a second copy cannot grow back silently.
+for (const dead of ['attachWorker', 'retireExecutors', 'noteDispatchRefused', 'noteReuseRefused', 'summary', 'detail']) {
+  check('T-270 service.mjs no longer exports ' + dead, serviceModel[dead] === undefined)
+}
 // T-192: a NEW dev card must declare an executable probe; these model tests are
 // about transitions, not about which probe a card carries, so the helper states
 // one (an investigation card is exempt and keeps whatever the caller passes).

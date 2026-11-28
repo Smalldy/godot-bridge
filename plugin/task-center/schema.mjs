@@ -244,9 +244,6 @@ export function roleTemplateVariableList() {
   return ROLE_TEMPLATE_VARIABLE_NAMES.map((name) => '{{' + name + '}}').join(', ')
 }
 
-/** A role that stays 'provisioning' this long is treated as dead and replaced. */
-export const ROLE_PROVISION_TIMEOUT_MS = 5 * 60 * 1000
-
 /** The test phase has two bounds, like the review phase: a reminder after
  * TEST_REMINDER_MS and a hard block after TEST_TIMEOUT_MS without a verdict.
  * Both are overridable through the host options (dispatcher/API) for tests. */
@@ -1532,8 +1529,6 @@ export const DECISION_EVENT_CATALOG = Object.freeze([
     ],
   },
 ])
-
-export const DECISION_EVENT_KEYS = Object.freeze(DECISION_EVENT_CATALOG.map((entry) => entry.key))
 
 /** The catalog entry for one event key, or undefined. */
 export function decisionEventOf(eventKey) {

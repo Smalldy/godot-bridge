@@ -43,9 +43,10 @@
  * and the detail keeps those facts AND the detail-class payload (strings, file
  * lists, full records).
  *
- * The legacy `service.summary` / `service.detail` exports delegate here (a
- * delegation, so existing importers keep working); no surface may grow its own
- * card vocabulary again. scripts/test/read-model-contract.test.mjs pins every
+ * These two builders ARE the only card vocabulary: T-270 removed the thin
+ * `service.summary` / `service.detail` delegations (they had no production
+ * importer), so a caller imports from here directly and no surface may grow its
+ * own card vocabulary again. scripts/test/read-model-contract.test.mjs pins every
  * claim above: the four summary surfaces carry the same field set, the same
  * types and the same values for the same card, and the detail is the superset.
  */

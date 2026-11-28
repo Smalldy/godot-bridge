@@ -489,11 +489,6 @@ export function registerTaskRoutes(ctx, options) {
         for (const value of url.searchParams.getAll('path')) {
           if (typeof value === 'string' && value !== '') paths.push(value)
         }
-        for (const value of url.searchParams.getAll('paths')) {
-          for (const part of String(value).split(',')) {
-            if (part.trim() !== '') paths.push(part.trim())
-          }
-        }
       }
       // T-146: only the requested checkouts are probed; without paths the call
       // probes every non-main checkout (explicit, not on the /state path).

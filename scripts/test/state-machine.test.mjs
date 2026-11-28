@@ -44,10 +44,12 @@ import {
   requestChanges,
   retryTask,
   submitTask,
-  summary,
   unblockTask,
   updateTask,
 } from '../../plugin/task-center/service.mjs'
+// T-270: the card read view is the frozen read model's builder (the thin
+// service.summary delegation had no production importer and was removed).
+import { buildTaskSummary as summary } from '../../plugin/task-center/read-model.mjs'
 import { mergeEligible, recordCandidate, recordMergeResult, refreshMergeRequest } from '../../plugin/task-center/merge.mjs'
 
 let failures = 0
