@@ -57,9 +57,6 @@ import { DEFAULT_WORKTREE_TIMEOUT_MS, createGit } from './git.mjs'
 import { createLeaseGate } from './lease-gate.mjs'
 import { SKILL_NAME } from './skill.mjs'
 
-export const DEFAULT_MAX_WORK_AGENTS = 4
-export const DEFAULT_MAX_ATTEMPTS = 3
-
 /** How many host activity entries the in-memory ring keeps by default. */
 export const ACTIVITY_LIMIT = 100
 
@@ -546,28 +543,6 @@ export async function sessionOwnsProject(state, sessionId, project) {
   const workspace = await sessionWorkspaceOf(state, sessionId)
   if (workspace === null) return null
   return projectIdOf(workspace) === projectIdOf(project)
-}
-
-
-/** The SUBAGENT provider registry is not the LLM provider registry; asking it is
- * the only way to avoid the "no subagent provider registered" failure. */
-export function subagentProviderFor(ctx, preferred) {
-  const fallback = typeof preferred === 'string' && preferred.length > 0 ? preferred : 'spawn'
-  let subagents = null
-  try {
-    subagents = ctx.get('subagents')
-  } catch (error) {
-    return fallback
-  }
-  if (subagents === undefined || subagents === null || typeof subagents.list !== 'function') return fallback
-  let names = []
-  try {
-    names = subagents.list()
-  } catch (error) {
-    return fallback
-  }
-  if (!Array.isArray(names) || names.length === 0) return fallback
-  return names.indexOf(fallback) >= 0 ? fallback : String(names[0])
 }
 
 
@@ -1188,18 +1163,6 @@ async function rollbackWorktree(git, projectPath, options) {
   const summary =
     steps.length === 0 ? 'no cleanup command available; leftovers: ' + leftovers : steps.map((entry) => entry.name + '=' + (entry.ok ? 'ok' : 'failed')).join(' ') + '; leftovers: ' + leftovers
   return { ok: leftovers === 'none', steps: steps, leftovers: leftovers, summary: summary }
-}
-
-export function spawnPreamble(name, leadName) {
-  return [
-    '<system-reminder>',
-    'You are teammate "' + name + '".',
-    'Your Team Lead is named "' + (leadName === undefined || leadName === null ? 'lead' : leadName) + '".',
-    'Use list_agents({}) to find your teammates and their names.',
-    'To message your Team Lead, use send_message({ target: "' + (leadName === undefined || leadName === null ? 'lead' : leadName) + '", message: "..." }).',
-    '</system-reminder>',
-    '',
-  ].join('\n')
 }
 
 /**

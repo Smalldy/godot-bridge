@@ -84,9 +84,6 @@ export function testCandidateFor(projectPath, root, taskId) {
 /** Keep a failed verification readable without letting the board grow forever. */
 const MAX_OUTPUT_BYTES = 8 * 1024
 
-/** Collect far more than we record: the diagnosis lives at the END of a long run. */
-const MAX_COLLECT_BYTES = 4 * 1024 * 1024
-
 /** Room reserved for the extracted failure lines at the head of the output body. */
 const MAX_FAILURE_SUMMARY_BYTES = 2048
 const MAX_FAILURE_LINES = 12
@@ -202,66 +199,6 @@ export function formatVerificationOutput(command, code, result) {
   // Safety net only: budgets should never get here; keep the header regardless.
   const kept = tailOf(body, Math.max(0, MAX_OUTPUT_BYTES - bytesOf(header) - 1))
   return kept.text === '' ? header : header + '\n' + kept.text
-}
-
-/**
- * The production verification runner: one unconfined subprocess, stdout/stderr
- * collected. A profile without the subprocess service answers null, and merge
- * requests refuse readably instead of pretending verification happened.
- */
-export function verifyFor(ctx) {
-  let subprocess = null
-  try {
-    subprocess = ctx.get('subprocess')
-  } catch (error) {
-    return null
-  }
-  if (subprocess === undefined || subprocess === null || typeof subprocess.spawn !== 'function') return null
-  return async function verify(request) {
-    const command = request !== undefined && typeof request.command === 'string' && request.command.trim() !== '' ? request.command : DEFAULT_VERIFY_COMMAND
-    // The verification setting is a shell command ("npm run verify"), and on
-    // Windows npm is a .cmd shim that must be run through the shell. One command
-    // string is also what the output header reports.
-    const argv =
-      process.platform === 'win32'
-        ? ['cmd.exe', '/d', '/s', '/c', command]
-        : ['/bin/sh', '-c', command]
-    let handle
-    try {
-      handle = subprocess.spawn({
-        argv: argv,
-        cwd: request === undefined ? undefined : request.cwd,
-        stdio: {
-          stdin: 'ignore',
-          stdout: { collect: { maxBytes: MAX_COLLECT_BYTES } },
-          stderr: { collect: { maxBytes: MAX_COLLECT_BYTES } },
-        },
-        graceMs: 120000,
-      })
-    } catch (error) {
-      return { code: 1, stdout: '', stderr: String((error && error.message) || error) }
-    }
-    let outcome = null
-    try {
-      outcome = await handle.done
-    } catch (error) {
-      return { code: 1, stdout: '', stderr: String((error && error.message) || error) }
-    }
-    let stdout = ''
-    let stderr = ''
-    try {
-      if (handle.collected && handle.collected.stdout && typeof handle.collected.stdout.readFrom === 'function') {
-        stdout = handle.collected.stdout.readFrom(0).text || ''
-      }
-      if (handle.collected && handle.collected.stderr && typeof handle.collected.stderr.readFrom === 'function') {
-        stderr = handle.collected.stderr.readFrom(0).text || ''
-      }
-    } catch (error) {
-      // A missing collector only loses output, not the exit code.
-    }
-    const code = outcome !== null && outcome !== undefined && Number.isFinite(outcome.exitCode) ? outcome.exitCode : 1
-    return { code: code, stdout: stdout, stderr: stderr }
-  }
 }
 
 /**

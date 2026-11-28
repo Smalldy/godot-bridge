@@ -548,15 +548,6 @@ export function checkTextOf(check) {
   return label === '' ? String(id) : label
 }
 
-/** The team label on the brief's 团队 line: 已就绪 / 未就绪 / 无团队服务. */
-export function teamLabelOf(team) {
-  const t = team === undefined || team === null ? {} : team
-  if (t.available === false) return '无团队服务'
-  if (t.ok === true) return '已就绪'
-  const missing = listOf(t.missingRoles)
-  return missing.length === 0 ? '未就绪' : '未就绪（缺 ' + missing.join('、') + '）'
-}
-
 /** The blocked suffix of the brief's task line (T-125 folds it in there). */
 export function blockedSuffixOf(blocked, count) {
   const total = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : listOf(blocked).length
