@@ -203,10 +203,6 @@ export function registerTaskRoutes(ctx, options) {
       const url = queryOf(req)
       const sinceRaw = url === null ? null : url.searchParams.get('since')
       const since = sinceRaw === null || sinceRaw === '' ? null : Number(sinceRaw)
-      // T-111: the activity timeline is incremental on its OWN cursor (the last
-      // derived event key), independent of the board's numeric seq.
-      const activitySinceRaw = url === null ? null : url.searchParams.get('activitySince')
-      const activitySince = activitySinceRaw === null || activitySinceRaw === '' ? null : String(activitySinceRaw)
       // T-210: `light=1` is the SPLIT first paint — board + counts + dispatch AND
       // the light project/session scope, while every host inventory (agent tree,
       // worktrees, environment, activity timeline, roles, decision policy,
@@ -225,7 +221,6 @@ export function registerTaskRoutes(ctx, options) {
         light: light,
         timings: timings,
         since: Number.isFinite(since) ? since : null,
-        activitySince: activitySince,
         resolvedFrom: target.resolvedFrom,
         sessionId: sessionId,
       })
@@ -354,21 +349,13 @@ export function registerTaskRoutes(ctx, options) {
       //
       // T-231: a write answers what changed — { ok, seq, affected, changed } — and
       // NOT the board. The extra light snapshot on every action duplicated the
-      // panel's own 2.5 s poll (and made one write cost two board reads). The old
-      // attachment survives as an EXPLICIT, versioned escape hatch: a caller that
-      // sends includeSnapshot:true gets the light snapshot (carrying its own
-      // version/seq) back on the same answer. Default OFF.
+      // panel's own 2.5 s poll (and made one write cost two board reads).
+      // T-279: the T-231 includeSnapshot escape hatch had no sender left (no
+      // client ever sent it, and the tool path drops the snapshot anyway), so a
+      // write NEVER attaches a board snapshot now — ask GET /state if one is
+      // needed.
       if (result.ok === true && action !== 'openProject' && action !== 'onboard' && project !== null) {
         if (result.board !== undefined) delete result.board
-        if (body.includeSnapshot === true) {
-          try {
-            // T-210: an action's refreshed board is the LIGHT answer too — a user
-            // action must not wait for a host inventory the panel already has.
-            result.snapshot = await api.snapshot(project, { full: false, light: true, resolvedFrom: target.resolvedFrom, sessionId: sessionId })
-          } catch (error) {
-            result.snapshotError = String((error && error.message) || error)
-          }
-        }
       }
       // openProject answers with the snapshot itself; the panel renders that
       // answer, so it needs the session resolution just like /state does.
@@ -444,8 +431,10 @@ export function registerTaskRoutes(ctx, options) {
    *
    * The same project rules as /state and /meta (session resolution, explicit
    * pin), so the timeline can never describe a different project than the board
-   * and the inventory do. ?cursor= (or the older ?since= spelling) is the
-   * caller's last seen event; ?limit= bounds the page.
+   * and the inventory do. ?cursor= is the caller's last seen event; ?limit=
+   * bounds the page. T-279: the older ?since= spelling is retired — the route
+   * parses ONE cursor parameter, so an old alias can never silently filter the
+   * timeline.
    */
   async function handleActivity(req, res) {
     try {
@@ -459,7 +448,7 @@ export function registerTaskRoutes(ctx, options) {
       state.noteProject(project, sessionId)
       const url = queryOf(req)
       const get = (name) => (url === null ? null : url.searchParams.get(name))
-      const cursorRaw = get('cursor') === null ? get('since') : get('cursor')
+      const cursorRaw = get('cursor')
       const limitRaw = get('limit')
       sendJson(res, 200, await api.activity(project, {
         cursor: cursorRaw === null || cursorRaw === '' ? null : String(cursorRaw),

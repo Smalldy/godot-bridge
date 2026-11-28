@@ -4990,12 +4990,16 @@ export function createApi(ctx, options) {
    * new after this cursor, at most `limit` events?") and /meta keeps its
    * activityEvents field only as a compatibility window for older panels.
    *
-   *   cursor/since  the composite "<at>|<key>" of the last event the caller saw
+   *   cursor        the composite "<at>|<key>" of the last event the caller saw
    *   limit         page size (1..200, default 50) — the OLDEST new events first,
    *                 so a burst larger than one page is delivered across polls
    *   revision      the board seq the answer was derived from: a monotonic
    *                 project revision, so a slow answer describing an older board
    *                 can be discarded instead of moving the cursor backwards
+   *
+   * T-279: the OPTIONS take cursor only. `opts.since` was the old request name
+   * for the same thing; keeping it here would let the retired alias filter the
+   * page without the route ever parsing it.
    */
   async function activityTimeline(projectPath, options) {
     const opts = options === undefined || options === null ? {} : options
@@ -5004,7 +5008,7 @@ export function createApi(ctx, options) {
     if (read.failed !== undefined) return read.failed
     const board = read.board
     const projectRef = projectRefOf(projectPath)
-    const cursorRaw = typeof opts.cursor === 'string' && opts.cursor !== '' ? opts.cursor : typeof opts.since === 'string' && opts.since !== '' ? opts.since : null
+    const cursorRaw = typeof opts.cursor === 'string' && opts.cursor !== '' ? opts.cursor : null
     const timeline = boardTimeline(board, {
       since: cursorRaw,
       limit: Number.isFinite(opts.limit) ? opts.limit : undefined,
@@ -5440,24 +5444,10 @@ export function createApi(ctx, options) {
       roles: heavy === null ? null : heavy.roles,
       rolePreviews: heavy === null ? null : heavy.rolePreviews,
       worktrees: heavy === null ? DEFERRED_WORKTREES : heavy.worktrees,
+      // T-279: the host action ring stays (the status page renders its host-check
+      // and error rows); the board-derived TIMELINE moved to GET /activity?cursor=
+      // (T-236) and is no longer attached to /state.
       activity: activitySnapshot(),
-      // T-111: the status timeline is DERIVED from the board (task history + merge
-      // records) on every request, so it survives restarts and no heartbeat can
-      // flush it. `since` makes the answer incremental.
-      activityEvents:
-        deferred === true
-          ? null
-          : await (timer === null
-              ? boardTimeline(board, {
-                  since: typeof opts.activitySince === 'string' ? opts.activitySince : null,
-                  limit: Number.isFinite(opts.activityLimit) ? opts.activityLimit : undefined,
-                })
-              : timer.measure('activity', () =>
-                  boardTimeline(board, {
-                    since: typeof opts.activitySince === 'string' ? opts.activitySince : null,
-                    limit: Number.isFinite(opts.activityLimit) ? opts.activityLimit : undefined,
-                  }),
-                )),
       // Sweep telemetry (merged/skipped counts) — deliberately NOT an event.
       lastSweep: state !== null && state !== undefined && state.memory !== undefined && state.memory.lastSweep !== undefined ? state.memory.lastSweep : null,
       counts: model.counts(board),
