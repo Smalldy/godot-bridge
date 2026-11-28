@@ -3529,9 +3529,6 @@ export function createDispatcher(ctx, options) {
           project: project,
           worktree: worktree,
           targetBase: typeof worktree.base === 'string' ? worktree.base : null,
-          ownerCompat: false,
-          compat: false,
-          compatDetail: null,
         }, state.clock()),
         writePolicyFor(project),
       )

@@ -155,12 +155,14 @@ check(
   payload = res.json()
   check('the route starts dispatch', payload.ok === true && payload.dispatch.state === 'running', res.text)
   check('T-231 a dispatch write changes the board domain only', payload.changed.join(',') === 'board' && Array.isArray(payload.affected.ids) && payload.affected.ids.length === 0, JSON.stringify({ changed: payload.changed, affected: payload.affected }))
-  res = await post({ action: 'pause', includeSnapshot: true })
+  res = await post({ action: 'pause' })
   payload = res.json()
   check('the route pauses dispatch', payload.dispatch.state === 'paused', res.text)
+  // T-279: the T-231 includeSnapshot escape hatch had no sender left; a write
+  // answers what changed and never attaches a board snapshot.
   check(
-    'T-231 includeSnapshot:true is the explicit, versioned delta escape hatch',
-    payload.snapshot !== undefined && payload.snapshot.ok === true && Array.isArray(payload.snapshot.tasks) && Number.isFinite(payload.snapshot.seq) && typeof payload.snapshot.version === 'number',
+    'T-279 a write answer never attaches a board snapshot',
+    payload.snapshot === undefined && payload.snapshotError === undefined,
     res.text.substring(0, 400),
   )
   res = await post({ action: 'start', taskId: id })
@@ -389,10 +391,21 @@ check(
   )
   check('the next cursor moves past the delivered event', typeof payload.nextCursor === 'string' && payload.nextCursor !== cursor, String(payload.nextCursor))
 
-  // ?since= is the same cursor under its older spelling; ?limit= bounds the page.
-  res = await call(surface, ACTIVITY_PATH + '?since=' + encodeURIComponent(cursor) + '&limit=1', {})
+  // ?limit= bounds the page.
+  res = await call(surface, ACTIVITY_PATH + '?cursor=' + encodeURIComponent(cursor) + '&limit=1', {})
   payload = res.json()
-  check('since= is accepted as the cursor and limit bounds the page', payload.ok === true && payload.count === 1 && payload.limit === 1, JSON.stringify({ count: payload.count, limit: payload.limit }))
+  check('limit bounds the page', payload.ok === true && payload.count === 1 && payload.limit === 1, JSON.stringify({ count: payload.count, limit: payload.limit }))
+
+  // T-279: ?since= was the old spelling of the cursor; the route parses ONLY
+  // ?cursor= now, so the retired alias is ignored and the answer is the full
+  // newest page (the echoed since is null), never an incremental one.
+  res = await call(surface, ACTIVITY_PATH + '?since=' + encodeURIComponent(cursor), {})
+  payload = res.json()
+  check(
+    'T-279 the retired since= alias is not a cursor',
+    payload.ok === true && payload.since === null && payload.count === payload.total && payload.count > 1,
+    JSON.stringify({ count: payload.count, total: payload.total, since: payload.since }),
+  )
 
   // No project bound is the same SETUP answer every other read gives.
   rig.state.setSessionRoot(TEST_SESSION, null)
@@ -495,7 +508,7 @@ check(
     JSON.stringify(payload.decisions),
   )
   check('T-196 the board is untouched while the question is pending', payload.tasks.filter((task) => task.title === 'Routed card').length === 0, JSON.stringify(payload.tasks.map((task) => task.title)))
-  res = await post({ action: 'decisionAnswer', decisionId: asked.decision.id, option: 'create', includeSnapshot: true })
+  res = await post({ action: 'decisionAnswer', decisionId: asked.decision.id, option: 'create' })
   payload = res.json()
   check('T-196 the route answer executes the stored create', payload.ok === true && payload.applied !== null && payload.applied.executed === true && typeof payload.applied.summary.taskId === 'string', res.text.substring(0, 600))
   check(
@@ -504,20 +517,24 @@ check(
     JSON.stringify({ seq: payload.seq, affected: payload.affected, changed: payload.changed }),
   )
   const taskId = payload.applied.summary.taskId
-  check('T-196 the answer carries the refreshed board', payload.snapshot !== undefined && payload.snapshot.tasks.some((task) => task.id === taskId), res.text.substring(0, 300))
+  res = await call(surface, STATE_PATH, {})
+  const afterCreate = res.json()
+  check('T-196 the next /state read carries the executed card', afterCreate.ok === true && afterCreate.tasks.some((task) => task.id === taskId), res.text.substring(0, 300))
   res = await post({ action: 'decisionAnswer', decisionId: asked.decision.id, option: 'cancel' })
   check('T-196 a second answer is refused by the same typed code', res.json().ok === false && res.json().code === 'already-answered', res.text.substring(0, 300))
 
   // start: the agent asks, hold keeps the queue waiting, approve dispatches.
   const startAsked = await rig.api.perform('start', {}, asAgent)
   check('T-196 an agent start is a route-visible decision', startAsked.code === 'needs-consent' && startAsked.decision !== undefined, JSON.stringify(startAsked).substring(0, 400))
-  res = await post({ action: 'decisionAnswer', decisionId: startAsked.decision.id, option: 'hold', includeSnapshot: true })
+  res = await post({ action: 'decisionAnswer', decisionId: startAsked.decision.id, option: 'hold' })
   payload = res.json()
-  check('T-196 暂不派发 leaves dispatch paused through the route', payload.ok === true && payload.snapshot.dispatch.state === 'paused', res.text.substring(0, 400))
+  res = await call(surface, STATE_PATH, {})
+  check('T-196 暂不派发 leaves dispatch paused through the route', payload.ok === true && res.json().dispatch.state === 'paused', res.text.substring(0, 400))
   const startAgain = await rig.api.perform('start', {}, asAgent)
-  res = await post({ action: 'decisionAnswer', decisionId: startAgain.decision.id, option: 'approve', includeSnapshot: true })
+  res = await post({ action: 'decisionAnswer', decisionId: startAgain.decision.id, option: 'approve' })
   payload = res.json()
-  check('T-196 批准派发 starts dispatch through the route', payload.ok === true && payload.snapshot.dispatch.state === 'running', res.text.substring(0, 400))
+  res = await call(surface, STATE_PATH, {})
+  check('T-196 批准派发 starts dispatch through the route', payload.ok === true && res.json().dispatch.state === 'running', res.text.substring(0, 400))
   check('T-196 the asking Session received the outcome as a message', routeAgents.calls.some((entry) => entry.kind === 'send' && entry.text.indexOf('created ' + String(taskId)) >= 0), JSON.stringify(routeAgents.calls.filter((entry) => entry.kind === 'send')))
   await rig.action('pause')
 }
@@ -656,7 +673,10 @@ const lightSurface = install(lightRig)
   check('T-210 the light first paint carries the LIGHT session scope', payload.scope !== null && payload.scope.light === true && Array.isArray(payload.scope.sessionSummaries), JSON.stringify(payload.scope === null ? null : Object.keys(payload.scope)))
   check('T-210 the light scope derives liveness from the registry, not the host', payload.scope.livenessSource === 'registry' && payload.scope.handoff.partial === true && payload.scope.handoff.eligibility === null, JSON.stringify(payload.scope.handoff).substring(0, 300))
   check('T-210 the light first paint defers the agent tree', payload.agentTree.available === false && payload.agentTree.error === 'deferred', JSON.stringify(payload.agentTree))
-  check('T-210 the light first paint defers worktrees/environment/activity/roles', payload.worktrees.error === 'deferred' && payload.environment === null && payload.activityEvents === null && payload.roles === null, JSON.stringify({ worktrees: payload.worktrees.error, environment: payload.environment, events: payload.activityEvents, roles: payload.roles }))
+  check('T-210 the light first paint defers worktrees/environment/roles', payload.worktrees.error === 'deferred' && payload.environment === null && payload.roles === null, JSON.stringify({ worktrees: payload.worktrees.error, environment: payload.environment, roles: payload.roles }))
+  // T-279: the /state timeline field is gone entirely — the activity domain's
+  // GET /activity?cursor= is the only timeline read.
+  check('T-279 /state carries no activityEvents field', payload.activityEvents === undefined, JSON.stringify({ events: payload.activityEvents === undefined ? 'absent' : payload.activityEvents }))
   check('T-210 the light first paint makes NO host inventory call', listForCalls === 0, String(listForCalls))
   check('T-210 the answer advertises the split for the panel', payload.metadata.split === true && payload.metadata.light === true && payload.metadata.deferred.indexOf('agentTree') >= 0, JSON.stringify(payload.metadata))
   check('T-210 the light answer reports per-segment timings on request', payload.timings !== undefined && typeof payload.timings.segments.scope === 'number' && typeof payload.timings.totalMs === 'number', JSON.stringify(payload.timings))
