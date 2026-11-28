@@ -19,8 +19,8 @@ assert.ok(bundle.includes('godot-bridge'), 'the bundle names the module')
 assert.ok(bundle.includes('agentTree'), 'the bundle reads snapshot.agentTree')
 assert.ok(bundle.includes('tcAgentTreeOf'), 'the bundle has the agent-tree selector')
 assert.ok(bundle.includes('agentsTitle'), 'the bundle carries the agent-tree copy')
-assert.ok(bundle.includes('data-agent-tree-view'), 'the bundle renders the agent-tree view hook')
-assert.ok(bundle.includes('data-agent-table'), 'the bundle renders the agent table')
+assert.ok(bundle.includes('data-agent-columns'), 'the bundle renders the agent table columns')
+assert.ok(bundle.includes('data-agents-running'), 'the bundle renders the live agent flag')
 
 for (const dead of ['gbt-teampill', 'gbt-teampopover', 'data-team-pill', 'bootstrapTeam', 'workerCap', 'maxWorkAgents', 'Team Lead']) {
   assert.equal(bundle.includes(dead), false, 'dead Team/worker-pool language survives: ' + dead)

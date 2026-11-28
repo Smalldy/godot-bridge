@@ -14,7 +14,6 @@ const SRC = join(ROOT, 'client', 'src')
 const OUT = join(ROOT, 'client', 'client.js')
 const VIEW_PARTS = [
   '30-views-core.part',
-  '31-views-queue.part',
   '32-views-roles.part',
   '33-views-status.part',
   '34-views-detail.part',
@@ -180,36 +179,6 @@ const doneAllWrapper =
   '\n\t\t\t\t})(module, module.exports)\n' +
   '\t\t\t\tconst factory = module.exports.createDoneAllDrawer\n' +
   '\t\t\t\treturn factory({ React: React, h: h, doneAllState: doneAllState, tcDayKey: tcDayKey })\n' +
-  '\t\t\t})()\n'
-const queue = read('views/queue.cjs')
-const queueWrapper =
-  '\t\t\tconst { QueueRow, QueueView } = (function () {\n' +
-  '\t\t\t\tconst module = { exports: {} }\n' +
-  '\t\t\t\t;(function (module, exports) {\n' +
-  queue +
-  '\n\t\t\t\t})(module, module.exports)\n' +
-  '\t\t\t\tconst factory = module.exports.createQueueViews\n' +
-  '\t\t\t\treturn factory({ h: h })\n' +
-  '\t\t\t})()\n'
-const workers = read('views/workers.cjs')
-const workersWrapper =
-  '\t\t\tconst WorkersView = (function () {\n' +
-  '\t\t\t\tconst module = { exports: {} }\n' +
-  '\t\t\t\t;(function (module, exports) {\n' +
-  workers +
-  '\n\t\t\t\t})(module, module.exports)\n' +
-  '\t\t\t\tconst factory = module.exports.createWorkersView\n' +
-  '\t\t\t\treturn factory({ React: React, h: h, tcBaseName: tcBaseName, tcAgentTreeOf: tcAgentTreeOf, AgentRow: AgentRow, copyToClipboard: copyToClipboard })\n' +
-  '\t\t\t})()\n'
-const agentRow = read('views/agent-row.cjs')
-const agentRowWrapper =
-  '\t\t\tconst AgentRow = (function () {\n' +
-  '\t\t\t\tconst module = { exports: {} }\n' +
-  '\t\t\t\t;(function (module, exports) {\n' +
-  agentRow +
-  '\n\t\t\t\t})(module, module.exports)\n' +
-  '\t\t\t\tconst factory = module.exports.createAgentRow\n' +
-  '\t\t\t\treturn factory({ h: h, roleKindLabel: roleKindLabel, tcAgentStatusKey: tcAgentStatusKey })\n' +
   '\t\t\t})()\n'
 const roleCreateForm = read('views/role-create-form.cjs')
 const roleCreateFormWrapper =
@@ -450,8 +419,6 @@ const taskCenterWrapper =
   '\t\t\t\t\tReact: React,\n' +
   '\t\t\t\t\th: h,\n' +
   '\t\t\t\t\tBoard: Board,\n' +
-  '\t\t\t\t\tQueueView: QueueView,\n' +
-  '\t\t\t\t\tWorkersView: WorkersView,\n' +
   '\t\t\t\t\tStatusView: StatusView,\n' +
   '\t\t\t\t\tRolesView: RolesView,\n' +
   '\t\t\t\t\tDetailView: DetailView,\n' +
@@ -513,7 +480,7 @@ const bundle =
     if (name === '35-views-forms.part') return read(name).replace(/\t+\/\* TASK_FORM_MODULE \*\//, taskFormWrapper).replace(/\t+\/\* SETTINGS_FORM_MODULE \*\//, settingsFormWrapper).replace(/\t+\/\* SETTINGS_PAGE_MODULE \*\//, settingsPageWrapper).replace(/\t+\/\* PROJECT_FORM_MODULE \*\//, projectFormWrapper)
     if (name === '36-views-shell.part') return read(name).replace(/\t+\/\* GLYPH_MODULE \*\//, glyphWrapper).replace(/\t+\/\* TASK_CENTER_MODULE \*\//, historyViewWrapper + decisionModalWrapper + taskCenterWrapper).replace(/\t+\/\* DECISION_OVERLAY_MODULE \*\//, decisionOverlayWrapper)
     return read(name)
-  }).join('').replace(/\t+\/\* DONE_ALL_MODULE \*\//, doneAllWrapper).replace(/\t+\/\* QUEUE_VIEWS_MODULE \*\//, queueWrapper).replace(/\t+\/\* AGENT_ROW_MODULE \*\//, agentRowWrapper).replace(/\t+\/\* WORKERS_VIEW_MODULE \*\//, workersWrapper) +
+  }).join('').replace(/\t+\/\* DONE_ALL_MODULE \*\//, doneAllWrapper) +
   read('40-tail.part')
 
 const check = process.argv.indexOf('--check') >= 0

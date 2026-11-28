@@ -16,9 +16,6 @@ Order:
 | `views/column.cjs` | Column (h + TaskCard injected; Node-testable) |
 | `views/board.cjs` | Board (React + components + board UI state injected; Node-testable) |
 | `views/done-all-drawer.cjs` | DoneAllDrawer (React + doneAllState + tcDayKey injected; Node-testable) |
-| `views/queue.cjs` | QueueRow/QueueView (h injected; Node-testable) |
-| `views/workers.cjs` | WorkersView (React + h + label helpers injected; Node-testable) |
-| `views/agent-row.cjs` | AgentRow (React + h + role label + clipboard injected; Node-testable) |
 | `views/role-create-form.cjs` | RoleCreateForm (React + h + tcSplitList + role label injected; Node-testable) |
 | `views/roles-view.cjs` | RolesView (React + h + RolesEditor injected; Node-testable) |
 | `views/roles-editor.cjs` | RolesEditor (React + role cards/forms/helpers/state injected; Node-testable) |
@@ -33,7 +30,6 @@ Order:
 | `views/glyph.cjs` | Glyph (h injected; Node-testable) |
 | `views/task-center.cjs` | TaskCenter (React + all views/forms + hooks/state + project helpers injected; Node-testable) |
 | `30-views-core.part` | hooks, Column, Board, DoneAllDrawer |
-| `31-views-queue.part` | queue, workers, pagination |
 | `32-views-roles.part` | roles editor and team views |
 | `33-views-status.part` | status view and activity helpers |
 | `34-views-detail.part` | detail drawer and history helpers |

@@ -23,8 +23,6 @@ const deps = {
   React: { useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} },
   h: h,
   Board: view('board'),
-  QueueView: view('queue'),
-  WorkersView: view('workers'),
   StatusView: view('status'),
   RolesView: view('roles'),
   DetailView: view('detail'),
