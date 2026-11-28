@@ -37,6 +37,8 @@ import {
   normaliseDecisionPolicyEvent,
   resolveDecisionPolicy,
 } from '../../plugin/task-center/schema.mjs'
+import * as decisionsModel from '../../plugin/task-center/decisions.mjs'
+import * as schemaModel from '../../plugin/task-center/schema.mjs'
 
 const START = Date.parse('2026-11-19T00:00:00.000Z')
 let clockNow = START
@@ -75,6 +77,17 @@ let failures = 0
 function check(label, condition, detail) {
   if (!condition) failures++
   console.log((condition ? 'PASS' : 'FAIL') + '  ' + label + (condition || detail === undefined ? '' : '  -> ' + detail))
+}
+
+// T-270: `emptyDecisionPolicyStore` had no importer (the store always starts
+// from `normaliseDecisionPolicyStore`), and `ROLE_PROVISION_TIMEOUT_MS` /
+// `DECISION_EVENT_KEYS` were unreferenced derivations. Pin their removal so a
+// second empty-store or key-list vocabulary cannot grow back.
+for (const dead of ['emptyDecisionPolicyStore']) {
+  check('T-270 decisions.mjs no longer exports ' + dead, decisionsModel[dead] === undefined)
+}
+for (const dead of ['ROLE_PROVISION_TIMEOUT_MS', 'DECISION_EVENT_KEYS']) {
+  check('T-270 schema.mjs no longer exports ' + dead, schemaModel[dead] === undefined)
 }
 
 // ── persistence and restart recovery ─────────────────────────────────────────

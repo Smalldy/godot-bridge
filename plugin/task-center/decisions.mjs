@@ -488,10 +488,6 @@ export function workspaceGlobalDecisionPolicyPath(projectPath) {
   return join(projectPath, BOARD_DIRECTORY, DECISION_POLICY_GLOBAL_FILENAME)
 }
 
-export function emptyDecisionPolicyStore(now) {
-  return { version: DECISION_POLICY_VERSION, events: {}, updatedAt: iso(typeof now === 'number' ? now : Date.now()) }
-}
-
 /**
  * Coerce a stored policy: only catalog events, only valid fields. An unknown or
  * invalid entry is DROPPED (with a warning), never allowed to break the board —

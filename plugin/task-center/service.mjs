@@ -44,9 +44,11 @@ import {
 import { normaliseReviewRecord, normaliseTestRecord } from './stage-contract.mjs'
 // T-201: every card status write goes through the state machine (one table).
 import { enterState, restoreTargetOf, transition } from './state-machine.mjs'
-// T-230: the ONE card read model. These builders are pure; the summary/detail
-// exports below are the compatibility delegation, not a second vocabulary.
-import { buildTaskDetail, buildTaskSummary, counts, dependencyInfo, liveExecutors, readyTasks } from './read-model.mjs'
+// T-230/T-270: the ONE card read model. The builders stay in read-model.mjs (they
+// are pure) and are re-exported here for the module's existing importers; the
+// thin summary/detail delegations that used to live below were removed because
+// nothing imported them — a caller reads the builders from read-model.mjs.
+import { counts, dependencyInfo, liveExecutors, readyTasks } from './read-model.mjs'
 export { counts, dependencyInfo, liveExecutors, readyTasks }
 
 const iso = (now) => new Date(now).toISOString()
@@ -595,25 +597,6 @@ export function claimTask(board, id, worker, now) {
   return done(next, [{ kind: 'claimed', id: id, who: target.assignee.name }], { task: target })
 }
 
-/** Fill in the identity a spawn only learns after it happened. */
-export function attachWorker(board, id, worker, now) {
-  const task = findTask(board, id)
-  if (task === undefined) return fail('unknown-task', 'no task with id ' + String(id))
-  const next = clone(board)
-  const target = findTaskIn(next.tasks, id)
-  if (target.assignee !== null) {
-    if (worker.session !== undefined && worker.session !== null) target.assignee.session = String(worker.session)
-    if (worker.name !== undefined && worker.name !== null) target.assignee.name = String(worker.name)
-  }
-  if (target.dispatch !== null) {
-    if (worker.session !== undefined && worker.session !== null) target.dispatch.targetId = String(worker.session)
-    if (worker.name !== undefined && worker.name !== null) target.dispatch.target = String(worker.name)
-    target.dispatch.status = 'spawned'
-  }
-  touch(target, now)
-  return done(next, [{ kind: 'attached', id: id, who: target.assignee === null ? null : target.assignee.name }])
-}
-
 /** Record the delivery result on the dispatch record. */
 export function recordDispatch(board, id, patch, now) {
   const task = findTask(board, id)
@@ -679,91 +662,6 @@ export function interruptDispatch(board, id, error, now, options) {
       (tooMany ? '; blocked: repeated interruptions without a submission (' + 'interrupted-too-often)' : ''),
   })
   return done(next, [{ kind: tooMany ? 'interrupted-out' : 'interrupted', id: id }], { task: target, tooMany: tooMany })
-}
-
-/**
- * Retire the executors a re-dispatch replaces, and record it. This is the
- * bookkeeping half of the one-live-executor rule: the dispatcher interrupts the
- * old worker through the Team service and then calls this so the board itself
- * remembers that identity is no longer live, even when no interrupt API exists.
- */
-export function retireExecutors(board, id, identities, now, reason) {
-  const task = findTask(board, id)
-  if (task === undefined) return fail('unknown-task', 'no task with id ' + String(id))
-  const next = clone(board)
-  const target = findTaskIn(next.tasks, id)
-  const wanted = Array.isArray(identities) ? identities.filter((entry) => typeof entry === 'string' && entry !== '') : []
-  if (wanted.length === 0) return done(board, [])
-  const list = Array.isArray(target.executors) ? target.executors : []
-  target.executors = list.map((entry) =>
-    entry !== null && typeof entry === 'object' && entry.retiredAt === null && wanted.indexOf(entry.name) >= 0
-      ? Object.assign({}, entry, { retiredAt: iso(now), retiredReason: String(reason === undefined || reason === null ? 'retired' : reason) })
-      : entry,
-  )
-  touch(target, now)
-  pushHistory(target, {
-    at: iso(now),
-    by: 'scheduler',
-    from: target.status,
-    to: target.status,
-    note: 'retired executor ' + wanted.join(', ') + ' (' + String(reason === undefined || reason === null ? 'retired' : reason) + ')',
-  })
-  return done(next, [{ kind: 'retired', id: id, names: wanted }], { task: target })
-}
-
-/**
- * Record a dispatch that was refused because another executor of the same task is
- * still alive (the one-live-executor guard). It never changes the status: the
- * point is the trace, so a stampede is visible instead of silent.
- */
-export function noteDispatchRefused(board, id, now, names, reason) {
-  const task = findTask(board, id)
-  if (task === undefined) return fail('unknown-task', 'no task with id ' + String(id))
-  const next = clone(board)
-  const target = findTaskIn(next.tasks, id)
-  const who = Array.isArray(names) && names.length > 0 ? names.join(', ') : 'an unknown executor'
-  touch(target, now)
-  pushHistory(target, {
-    at: iso(now),
-    by: 'scheduler',
-    from: target.status,
-    to: target.status,
-    note: 'already-dispatched: ' + who + ' is still live; refusing a second executor' + (typeof reason === 'string' && reason !== '' ? ' (' + reason + ')' : ''),
-  })
-  return done(next, [{ kind: 'already-dispatched', id: id }], { task: target })
-}
-
-/**
- * Record a role slot that was NOT reused because it belongs to another project
- * (its session workspace is that project). The status is untouched: the point is
- * the trace, so cross-project reuse is visible on the card instead of silently
- * borrowing another project's teammate.
- */
-export function noteReuseRefused(board, id, now, refused, reason) {
-  const task = findTask(board, id)
-  if (task === undefined) return fail('unknown-task', 'no task with id ' + String(id))
-  const next = clone(board)
-  const target = findTaskIn(next.tasks, id)
-  const list = Array.isArray(refused) ? refused.filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.name === 'string') : []
-  const who =
-    list.length === 0
-      ? 'an unknown executor'
-      : list
-          .map(function (entry) {
-            if (typeof entry.root === 'string' && entry.root !== '') return entry.name + ' (' + entry.root + ')'
-            if (typeof entry.project === 'string' && entry.project !== '') return entry.name + ' (project ' + entry.project + ')'
-            return entry.name
-          })
-          .join(', ')
-  touch(target, now)
-  pushHistory(target, {
-    at: iso(now),
-    by: 'scheduler',
-    from: target.status,
-    to: target.status,
-    note: 'reuse refused: executor ' + who + ' belongs to another project' + (typeof reason === 'string' && reason !== '' ? ' (' + reason + ')' : ''),
-  })
-  return done(next, [{ kind: 'reuse-refused', id: id }], { task: target })
 }
 
 /** A dispatch that failed before or while delivering: drop the claim, count the
@@ -1563,25 +1461,4 @@ export function recordedStageAgentsOf(board, options) {
     limit: limit,
     entries: entries,
   }
-}
-
-// ── views ──────────────────────────────────────────────────────────────────
-
-/**
- * T-230: the card read views are the FROZEN read model (read-model.mjs).
- *
- * These two exports are a compatibility delegation, not a second vocabulary:
- * every read surface (/state.tasks, /state.queue, /list, the tool list, /task,
- * the tool board and get) goes through the same builders with the same view, so
- * a card has ONE shape. `summary` is the TaskSummary contract (no spec /
- * acceptance / evidence / history / writeFiles / verify / full stage records);
- * `detail` is its strict superset.
- */
-export function summary(board, task, now, view) {
-  return buildTaskSummary(board, task, now, view)
-}
-
-/** The whole picture for one task: the summary plus the detail-class fields. */
-export function detail(board, task, now, view) {
-  return buildTaskDetail(board, task, now, view)
 }
