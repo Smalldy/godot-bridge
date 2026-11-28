@@ -30,6 +30,7 @@ import {
   TASK_LEASE_EXTENSION_MAX_MS,
   nextTestGeneration,
   normaliseDispatch,
+  normaliseDispatchMaxAttempts,
   normaliseEvidence,
   normaliseKind,
   normaliseMerge,
@@ -250,7 +251,10 @@ export function createTask(board, input, now, by) {
     test: null,
     assignee: null,
     attempts: 0,
-    maxAttempts: Number.isFinite(input.maxAttempts) ? Math.min(10, Math.max(1, Math.floor(input.maxAttempts))) : 3,
+    // T-280: the attempt budget's default and 1..10 bounds live ONLY in schema
+    // (DISPATCH_DEFAULTS / DISPATCH_LIMITS); this file normalises, it does not
+    // carry a second copy of "3".
+    maxAttempts: normaliseDispatchMaxAttempts(input.maxAttempts),
     evidence: '',
     dispatch: null,
     leaseUntil: null,
@@ -348,8 +352,10 @@ export function updateTask(board, id, input, now, by) {
   if (input.spec !== undefined) target.spec = String(input.spec)
   if (input.acceptance !== undefined) target.acceptance = String(input.acceptance)
   if (input.priority !== undefined && Number.isFinite(input.priority)) target.priority = Math.floor(input.priority)
+  // T-280: same schema normalisation as create; a non-finite value is still a
+  // no-op here (an update only ever narrows/widens an existing budget).
   if (input.maxAttempts !== undefined && Number.isFinite(input.maxAttempts)) {
-    target.maxAttempts = Math.min(10, Math.max(1, Math.floor(input.maxAttempts)))
+    target.maxAttempts = normaliseDispatchMaxAttempts(input.maxAttempts)
   }
   if (input.dependsOn !== undefined) {
     target.dependsOn = normaliseList(input.dependsOn)
