@@ -2674,17 +2674,24 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 			// read as disabled; the shared button has no dim rule in the dsh theme.
 			'.gbt-settingspage .gbt-btn:disabled{opacity:.5;cursor:not-allowed}',
 			'.gbt-settingspane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}',
-			'.gbt-settingsscroll{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px}',
-			'.gbt-settingssections{display:flex;flex-direction:column;gap:14px;width:100%;max-width:880px;margin:0 auto}',
-			'.gbt-settingssection{display:flex;flex-direction:column;gap:12px;min-width:0}',
-			// A class-level display beats the UA [hidden] rule, so the hidden
-			// section needs its own rule or every theme would render at once.
+			'.gbt-settingsscroll{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px;scroll-padding-top:16px}',
+			'.gbt-settingssections{display:flex;flex-direction:column;width:100%;max-width:880px;margin:0 auto}',
+			// T-263: one continuous page. Every section is always visible, separated by
+			// a hairline and a consistent vertical rhythm; the rail no longer hides any
+			// of them. Sections carry scroll-margin-top so anchor scrolling keeps the
+			// same breathing room as the click-to-section path.
+			'.gbt-settingssection{display:flex;flex-direction:column;gap:12px;min-width:0;padding:14px 0;scroll-margin-top:16px}',
+			'.gbt-settingssection:first-child{padding-top:0}',
+			'.gbt-settingssection:last-child{padding-bottom:0}',
+			'.gbt-settingssection + .gbt-settingssection{border-top:0.5px solid var(--dsw-alias-border-l4)}',
+			// The form still renders a single section when it is asked for one (the
+			// historical seam); a class-level display beats the UA [hidden] rule.
 			'.gbt-settingssection[hidden]{display:none}',
 			'.gbt-settingsfooter{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto;padding:10px 20px;border-top:0.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-2)}',
 			'.gbt-settingsstatus{flex:1 1 auto;min-width:0;margin:0;font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}',
 			'.gbt-settingsstatus[data-settings-status="saved"]{color:var(--dsw-alias-state-success-primary)}',
 			'.gbt-settingsstatus[data-settings-status="error"]{color:var(--dsw-alias-state-error-primary)}',
-			'@media (max-width:900px){.gbt-settingsbody{flex-direction:column}.gbt-settingsnav{flex-direction:row;width:auto;flex:0 0 auto;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:0.5px solid var(--dsw-alias-border-l4);padding:8px 10px;gap:4px}.gbt-settingsnavitem{padding:5px 10px}.gbt-settingsscroll{padding:12px 10px}.gbt-settingshead{padding:12px 10px 8px}.gbt-settingsunbound{margin:8px 10px 0}.gbt-settingsfooter{padding:8px 10px}}',
+			'@media (max-width:900px){.gbt-settingsbody{flex-direction:column}.gbt-settingsnav{flex-direction:row;width:auto;flex:0 0 auto;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:0.5px solid var(--dsw-alias-border-l4);padding:8px 10px;gap:4px}.gbt-settingsnavitem{padding:5px 10px}.gbt-settingsscroll{padding:12px 10px}.gbt-settingssection{padding:12px 0;scroll-margin-top:12px}.gbt-settingshead{padding:12px 10px 8px}.gbt-settingsunbound{margin:8px 10px 0}.gbt-settingsfooter{padding:8px 10px}}',
 			'.gbt-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:500;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}',
 			'.gbt-pill[data-status="running"]{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-success-primary)}',
 			'.gbt-pill[data-status="reviewing"]{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-warn-label)}',
@@ -11682,11 +11689,18 @@ module.exports = { createTaskForm }
  * checkboxes: the server enforces them, the panel only states them.
  *
  * T-205: this module no longer draws the modal shell. It renders the body of the
- * settings PAGE as one hidden/shown section per theme (常规 / 派发 / 重试 /
- * 关键决策 / Godot 引擎); the page owns the title, the left navigation, the
- * scrolling right column and the save/cancel footer. Keeping every section
- * MOUNTED (hidden, not unmounted) is deliberate: a half-typed field survives a
- * trip to another theme.
+ * settings PAGE as one section per theme (常规 / 派发 / 重试 / 关键决策 /
+ * 归档 / Godot 引擎); the page owns the title, the left navigation, the
+ * scrolling right column and the save/cancel footer.
+ *
+ * T-263: the settings page is one CONTINUOUS page. The page passes section
+ * 'all', so every section is rendered visible at once (the rail became a
+ * scrollspy index, not a tab strip) and the page-owned archive section is
+ * slotted between 关键决策 and Godot 引擎 through the archiveSlot prop. Section
+ * 'all' is the production value; a single section key still renders just that
+ * one section (the historical seam) without unmounting the other inputs.
+ * Every section carries a stable data-settings-section and a per-mount id, so
+ * the page can scroll to it without depending on DOM order.
  *
  * The save/cancel footer lives in the page, so the component publishes its
  * save action on SettingsForm.actions. The action returns a promise resolving
@@ -12074,7 +12088,9 @@ function createSettingsForm(deps) {
 		const defaultTarget = React.useRef(null)
 		const [tick, setTick] = React.useState(0)
 		const unbound = props.unbound === true
-		const active = typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
+		// T-263: 'all' is the continuous-page value (every section visible); a single
+		// section key remains the historical seam.
+		const active = props.section === 'all' ? 'all' : typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
 		const currentConcurrent = Number.isFinite(dispatch.maxConcurrent) ? Math.max(1, Math.floor(dispatch.maxConcurrent)) : 3
 		const currentAttempts = Number.isFinite(dispatch.maxAttempts) ? Math.max(1, Math.floor(dispatch.maxAttempts)) : 3
 		const state = policyStateOf(instanceId)
@@ -12307,13 +12323,20 @@ function createSettingsForm(deps) {
 			)
 		}
 
-		/** One page section: mounted so drafts survive, hidden when not selected. */
+		/**
+		 * One page section. 'all' (the page) renders every section visible at
+		 * once; a single key is only the historical/test seam. The id is
+		 * per-mount (React.useId), so a second mounted page cannot duplicate it.
+		 */
+		const idBase = 'gbt-settings-section-' + String(instanceId).replace(/[^A-Za-z0-9_-]+/g, '')
+
 		function sectionPanel(key, children) {
 			const hidden = active !== 'all' && active !== key
 			return h(
 				'section',
 				{
 					key: key,
+					id: idBase + '-' + key,
 					className: 'gbt-settingssection',
 					'data-settings-section': key,
 					hidden: hidden ? true : undefined,
@@ -12513,8 +12536,21 @@ function createSettingsForm(deps) {
 		])
 
 		const enginePanel = sectionPanel('engine', [
-			h('div', { className: 'gbt-settingsgroup', 'data-settings-group': 'engine' }, h(EngineSection, { t: t, scope: props.engineScope === undefined ? null : props.engineScope, inputId: 'godot-bridge-engine-path-' + instanceId })),
+			h(
+				'div',
+				{ className: 'gbt-settingsgroup', 'data-settings-group': 'engine' },
+				// T-263: on a continuous page every section needs a heading of its
+				// own; the engine block used to start straight at the field.
+				h('div', { className: 'gbt-settingsgrouphead' }, t('settingsNavEngine')),
+				h(EngineSection, { t: t, scope: props.engineScope === undefined ? null : props.engineScope, inputId: 'godot-bridge-engine-path-' + instanceId }),
+			),
 		])
+
+		// T-263: the page owns the archive section but the continuous page must
+		// read 常规 → 派发 → 重试 → 关键决策 → 归档 → Godot 引擎, so the page
+		// hands the rendered archive section in here and the form interleaves it
+		// with its own sections (adjacent-sibling separators then cover all six).
+		const archiveSlot = props.archiveSlot === undefined || props.archiveSlot === null ? null : props.archiveSlot
 
 		return h(
 			'div',
@@ -12523,6 +12559,7 @@ function createSettingsForm(deps) {
 			dispatchPanel,
 			retryPanel,
 			decisionsPanel,
+			archiveSlot,
 			enginePanel,
 		)
 	}
@@ -12566,20 +12603,39 @@ module.exports = { createSettingsForm }
  * "未绑定项目" banner and disables the project-scoped themes (派发 / 重试 /
  * 关键决策), while the engine path (a config-scope value) stays editable.
  *
- * Every section stays MOUNTED inside the form; the page only changes which one
- * is visible, so a half-typed field survives a trip to another theme. The save
+ * T-263: the page is ONE CONTINUOUS long page, not a tabbed pane. Every
+ * section is visible at once (SettingsForm renders section 'all', the
+ * page-owned archive section is slotted between 关键决策 and Godot 引擎), the
+ * left rail is a scrollspy index, and clicking an item scrolls the right
+ * column to that section instead of switching what is shown:
+ *   - the rail's active item follows the section under the reading line
+ *     (IntersectionObserver over the scroll container, with a scroll-event
+ *     fallback when the runtime has no observer);
+ *   - a click smooth-scrolls to the section and briefly locks the observer so
+ *     the in-flight animation cannot bounce the highlight through the sections
+ *     it passes;
+ *   - entering the page scrolls to initialSection (the bundle card still opens
+ *     on its engine path) instead of always starting at the top.
+ * Opening a page still must not lose drafts: nothing is unmounted, the save
  * action is owned by SettingsForm (it holds the input refs and the drafts); it
  * publishes itself into a page-owned actions object on every render, so the
  * footer always calls THIS page's save closure (a second mounted page cannot
  * hijack it).
  *
- * Narrow layouts: CSS folds the left rail into a horizontal tab row above the
- * content (see TC_CSS, max-width 900px); the DOM order already reads nav-first.
+ * Narrow layouts: CSS folds the left rail into a horizontal index row above
+ * the content (see TC_CSS, max-width 900px); the DOM order already reads
+ * nav-first and the continuous sections simply keep flowing below it.
  */
 function createSettingsViews(deps) {
 	const React = deps.React
 	const h = deps.h
 	const SettingsForm = deps.SettingsForm
+
+	// T-263: the scrollspy mounts with the page. A layout effect applies
+	// initialSection before the first paint (the bundle card opens on its engine
+	// section, and a visible jump to the bottom would be a flash); a runtime
+	// without useLayoutEffect keeps the passive effect.
+	const useMountEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
 
 	// The theme rail, in reading order. projectScoped themes write into the task
 	// center project, so they are disabled while nothing is bound.
@@ -12623,6 +12679,119 @@ function createSettingsViews(deps) {
 	function resolveSection(value) {
 		if (typeof value !== 'string') return 'general'
 		return SECTIONS.some(function (entry) { return entry.key === value }) ? value : 'general'
+	}
+
+	// ── T-263: the scrollspy primitives ──────────────────────────────────────
+	// The rail is an index over a scrolling document. The page reads DOM nodes
+	// rather than React refs per section, because the sections are rendered by
+	// two owners (SettingsForm + the page-owned archive section) and DOM order is
+	// the reading order the user actually scrolls through.
+	/** How far below the container top a section counts as "being read". */
+	const SPY_TOP_OFFSET = 24
+	/** Where a clicked section comes to rest inside the scroll container. */
+	const SCROLL_INSET = 16
+	/** Upper bound a click may keep the observer quiet (the target usually
+	 * arrives sooner and releases it). */
+	const SCROLL_LOCK_MS = 800
+
+	/** Respect the reader's motion preference for the click-to-section animation. */
+	function prefersReducedMotion() {
+		try {
+			return (
+				typeof window !== 'undefined' &&
+				window !== null &&
+				typeof window.matchMedia === 'function' &&
+				window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
+			)
+		} catch (error) {
+			return false
+		}
+	}
+
+	/** data-settings-section of a section node, or null. */
+	function sectionKeyOf(node) {
+		if (node === null || node === undefined || typeof node.getAttribute !== 'function') return null
+		const key = node.getAttribute('data-settings-section')
+		return typeof key === 'string' && key !== '' ? key : null
+	}
+
+	/** Every settings section inside the scroll container, in reading order. */
+	function sectionsOf(root) {
+		if (root === null || root === undefined || typeof root.querySelectorAll !== 'function') return []
+		const found = root.querySelectorAll('[data-settings-section]')
+		if (found === null || found === undefined || typeof found.length !== 'number') return []
+		const list = []
+		for (let index = 0; index < found.length; index++) list.push(found[index])
+		return list
+	}
+
+	/** True when the scroll container is at (or within 2px of) its bottom. */
+	function atBottomOf(root) {
+		if (root === null || root === undefined) return false
+		const scrollTop = Number(root.scrollTop)
+		const clientHeight = Number(root.clientHeight)
+		const scrollHeight = Number(root.scrollHeight)
+		if (!Number.isFinite(scrollTop) || !Number.isFinite(clientHeight) || !Number.isFinite(scrollHeight)) return false
+		// A page that fits entirely never "reaches the bottom" in a meaningful way.
+		if (scrollHeight <= clientHeight + 1) return false
+		return scrollTop + clientHeight >= scrollHeight - 2
+	}
+
+	/**
+	 * The section under the reading line, measured from the live layout. This is
+	 * the fallback for runtimes without IntersectionObserver; the observer path
+	 * gets the same answer from a thin rootMargin band and does not need layout
+	 * reads on every scroll tick.
+	 */
+	function activeSectionOf(root, nodes, keys) {
+		if (nodes.length === 0) return null
+		if (atBottomOf(root) === true) return keys[keys.length - 1]
+		const rect = root !== null && root !== undefined && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null
+		const rootTop = rect === null || rect === undefined ? 0 : rect.top
+		let best = keys[0]
+		for (let index = 0; index < nodes.length; index++) {
+			const nodeRect =
+				nodes[index] !== null && nodes[index] !== undefined && typeof nodes[index].getBoundingClientRect === 'function' ? nodes[index].getBoundingClientRect() : null
+			if (nodeRect === null || nodeRect === undefined) continue
+			if (nodeRect.top - rootTop <= SPY_TOP_OFFSET) best = keys[index]
+			else break
+		}
+		return best
+	}
+
+	/**
+	 * Scroll the container so the named section's top sits at the reading inset.
+	 * Scrolling the container (instead of element.scrollIntoView) keeps the outer
+	 * panel still, and it is also what makes the smooth click feel local.
+	 */
+	function scrollToSection(root, key, smooth) {
+		if (root === null || root === undefined) return false
+		let node = null
+		for (const candidate of sectionsOf(root)) {
+			if (sectionKeyOf(candidate) === key) {
+				node = candidate
+				break
+			}
+		}
+		if (node === null) return false
+		const behavior = smooth === true && prefersReducedMotion() !== true ? 'smooth' : 'auto'
+		if (typeof root.scrollTo === 'function' && typeof root.getBoundingClientRect === 'function' && typeof node.getBoundingClientRect === 'function') {
+			const rootRect = root.getBoundingClientRect()
+			const nodeRect = node.getBoundingClientRect()
+			const current = Number(root.scrollTop)
+			const top = (Number.isFinite(current) ? current : 0) + (nodeRect.top - rootRect.top) - SCROLL_INSET
+			try {
+				root.scrollTo({ top: Math.max(0, top), behavior: behavior })
+				return true
+			} catch (error) {
+				/* fall through to the element API */
+			}
+		}
+		if (typeof node.scrollIntoView === 'function') {
+			node.scrollIntoView({ block: 'start', behavior: behavior })
+			return true
+		}
+		return false
 	}
 
 	// ── T-242: the done-card archive section ─────────────────────────────────
@@ -12670,7 +12839,11 @@ function createSettingsViews(deps) {
 		// must not leak the project object of another surface into this section.
 		const settings = archiveSettingsOf(props.settings)
 		const boardSize = props.boardSize !== null && props.boardSize !== undefined && typeof props.boardSize === 'object' ? props.boardSize : null
-		const active = props.active === true
+		// T-263: the archive section is always visible on the continuous page; while
+		// nothing is bound it stays readable but its project-scoped fields are
+		// disabled, exactly like the form's project sections.
+		const disabled = props.disabled === true
+		const sectionId = typeof props.sectionId === 'string' && props.sectionId !== '' ? props.sectionId : undefined
 		const enabledRef = React.useRef(null)
 		const daysRef = React.useRef(null)
 		const keepRef = React.useRef(null)
@@ -12763,11 +12936,9 @@ function createSettingsViews(deps) {
 		return h(
 			'section',
 			{
+				id: sectionId,
 				className: 'gbt-settingssection',
 				'data-settings-section': 'archive',
-				'data-archive-active': active ? 'true' : 'false',
-				hidden: active ? undefined : true,
-				'aria-hidden': active ? undefined : 'true',
 			},
 			h(
 				'div',
@@ -12784,7 +12955,7 @@ function createSettingsViews(deps) {
 				h(
 					'label',
 					{ className: 'gbt-policyguard', 'data-archive-field': 'enabled' },
-					h('input', { type: 'checkbox', ref: enabledRef, defaultChecked: settings.enabled, 'data-archive-input': 'enabled' }),
+					h('input', { type: 'checkbox', ref: enabledRef, defaultChecked: settings.enabled, disabled: disabled, 'data-archive-input': 'enabled' }),
 					t('settingsArchiveEnabled'),
 				),
 				h('p', { className: 'gbt-settingsnote' }, t('settingsArchiveEnabledHint')),
@@ -12799,6 +12970,7 @@ function createSettingsViews(deps) {
 						step: 1,
 						ref: daysRef,
 						defaultValue: String(settings.doneAfterDays),
+						disabled: disabled,
 						'data-archive-input': 'doneAfterDays',
 					}),
 				),
@@ -12813,6 +12985,7 @@ function createSettingsViews(deps) {
 						step: 1,
 						ref: keepRef,
 						defaultValue: String(settings.keepDone),
+						disabled: disabled,
 						'data-archive-input': 'keepDone',
 					}),
 				),
@@ -12827,6 +13000,7 @@ function createSettingsViews(deps) {
 						step: 0.5,
 						ref: bytesRef,
 						defaultValue: megabytesOf(settings.maxBoardBytes),
+						disabled: disabled,
 						'data-archive-input': 'maxBoardBytes',
 					}),
 				),
@@ -12848,6 +13022,11 @@ function createSettingsViews(deps) {
 		// the one the task center acts on, and null is the honest "unbound" state.
 		const project = typeof snapshot.project === 'string' && snapshot.project !== '' ? snapshot.project : null
 		const unbound = project === null
+		// T-263: a per-mount id namespaces this page's section ids. A second mounted
+		// page (the plugin card) must not duplicate an id, exactly like the engine
+		// input id below.
+		const instanceId = React.useId()
+		const archiveSectionId = 'gbt-settings-section-' + String(instanceId).replace(/[^A-Za-z0-9_-]+/g, '') + '-archive'
 		// A per-page actions slot: the mounted form publishes its save into THIS
 		// object, so a second mounted page (the plugin card) cannot hijack the
 		// footer of the first one.
@@ -12858,18 +13037,165 @@ function createSettingsViews(deps) {
 		// the other.
 		const archiveRef = React.useRef(null)
 		if (archiveRef.current === null || archiveRef.current === undefined) archiveRef.current = { save: null }
+		// T-263: the scroll container the index watches, the pending click target
+		// (the observer stays quiet until that section arrives, with a deadline as
+		// the safety net), and the one-shot "open on initialSection" latch.
+		const scrollRef = React.useRef(null)
+		const pendingRef = React.useRef(null)
+		const openedRef = React.useRef(false)
 		const [section, setSection] = React.useState(resolveSection(props.initialSection))
 		const [status, setStatus] = React.useState(null)
 		const active = resolveSection(section)
 		const dispatch = snapshot.dispatch === null || snapshot.dispatch === undefined ? {} : snapshot.dispatch
 		const policy = snapshot.decisionPolicy === undefined ? null : snapshot.decisionPolicy
 
+		/** Click on the rail: mark it, scroll there, and keep the spy quiet meanwhile. */
 		function choose(next) {
 			const key = resolveSection(next)
 			const entry = SECTIONS.filter(function (candidate) { return candidate.key === key })[0]
+			// A disabled (project-scoped, unbound) item cannot take the reader anywhere;
+			// its section is still on the page, it just is not editable.
 			if (unbound === true && entry !== undefined && entry.projectScoped === true) return
 			setSection(key)
+			pendingRef.current = { key: key, until: Date.now() + SCROLL_LOCK_MS }
+			scrollToSection(scrollRef.current, key, true)
 		}
+
+		// T-263: the scrollspy. IntersectionObserver is the primary mechanism: a thin
+		// band across the reading line means a section enters the band exactly when
+		// its top passes the line and leaves when its bottom does, so the highlighted
+		// item follows the text. Runtimes without the observer fall back to a scroll
+		// listener that measures the live layout.
+		useMountEffect(function () {
+			const root = scrollRef.current
+			if (root === null || root === undefined) return undefined
+			// Entering the page lands on initialSection (the bundle card still opens on
+			// its engine path) instead of always at the top.
+			if (openedRef.current !== true) {
+				openedRef.current = true
+				scrollToSection(root, resolveSection(props.initialSection), false)
+			}
+			const nodes = sectionsOf(root)
+			const keys = []
+			for (const node of nodes) {
+				const key = sectionKeyOf(node)
+				if (key !== null) keys.push(key)
+			}
+			if (keys.length === 0) return undefined
+			const last = keys[keys.length - 1]
+			const visible = new Set()
+
+			function firstVisible() {
+				for (const key of keys) if (visible.has(key)) return key
+				return null
+			}
+
+			function apply(key) {
+				if (key === null || key === undefined) return
+				setSection(function (current) {
+					return current === key ? current : resolveSection(key)
+				})
+			}
+
+			/**
+			 * Drop the click lock once its target is on the reading line (or once
+			 * the deadline expires, e.g. the reader scrolled somewhere else).
+			 * measured is the layout-based winner for runtimes without an observer.
+			 */
+			function releasePending(measured) {
+				const pending = pendingRef.current
+				if (pending === null || pending === undefined) return
+				const arrived = measured !== undefined && measured !== null ? measured === pending.key : visible.has(pending.key) === true
+				if (arrived === true || (pending.key === last && atBottomOf(root) === true) || Date.now() >= pending.until) pendingRef.current = null
+			}
+
+			function locked() {
+				return pendingRef.current !== null && pendingRef.current !== undefined
+			}
+
+			const cleanups = []
+			const Observer = typeof IntersectionObserver === 'function' ? IntersectionObserver : null
+			// A container without a measurable height cannot carry a rootMargin band;
+			// fall through to the layout-measuring scroll listener instead of never
+			// highlighting anything.
+			const height = Number(root.clientHeight)
+			const observing = Observer !== null && Number.isFinite(height) && height > SPY_TOP_OFFSET + 8
+			let observer = null
+			if (observing) {
+				const bottomInset = Math.max(2, height - SPY_TOP_OFFSET - 2)
+				try {
+					observer = new Observer(
+						function (entries) {
+							if (entries === null || entries === undefined || typeof entries.length !== 'number') return
+							for (let index = 0; index < entries.length; index++) {
+								const entry = entries[index]
+								if (entry === null || entry === undefined) continue
+								const key = sectionKeyOf(entry.target)
+								if (key === null) continue
+								if (entry.isIntersecting === true) visible.add(key)
+								else visible.delete(key)
+							}
+							releasePending()
+							if (locked()) return
+							// The last section of a short page may never reach the reading line;
+							// at the bottom it is what the reader is looking at.
+							if (atBottomOf(root) === true) {
+								apply(last)
+								return
+							}
+							apply(firstVisible())
+						},
+						{
+							root: root,
+							rootMargin: '-' + String(SPY_TOP_OFFSET) + 'px 0px -' + String(bottomInset) + 'px 0px',
+							threshold: [0],
+						},
+					)
+					for (const node of nodes) {
+						if (typeof observer.observe === 'function') observer.observe(node)
+					}
+				} catch (error) {
+					observer = null
+				}
+				if (observer !== null) {
+					cleanups.push(function () {
+						if (typeof observer.disconnect === 'function') observer.disconnect()
+					})
+				}
+			}
+
+			function onScroll() {
+				if (observing && observer !== null) {
+					releasePending()
+					if (locked()) return
+					if (atBottomOf(root) === true) {
+						apply(last)
+						return
+					}
+					apply(firstVisible())
+					return
+				}
+				const measured = activeSectionOf(root, nodes, keys)
+				releasePending(measured)
+				if (locked()) return
+				apply(measured)
+			}
+
+			if (typeof root.addEventListener === 'function') {
+				try {
+					root.addEventListener('scroll', onScroll, { passive: true })
+					cleanups.push(function () {
+						if (typeof root.removeEventListener === 'function') root.removeEventListener('scroll', onScroll)
+					})
+				} catch (error) {
+					/* a root without events still honours the initial section */
+				}
+			}
+
+			return function () {
+				for (const cleanup of cleanups) if (typeof cleanup === 'function') cleanup()
+			}
+		}, [])
 
 		function save() {
 			if (unbound === true) {
@@ -12905,6 +13231,7 @@ function createSettingsViews(deps) {
 			{ className: 'gbt-settingsnav', 'data-settings-nav': 'true', role: 'navigation', 'aria-label': t('settingsNavLabel') },
 			SECTIONS.map(function (entry) {
 				const disabled = unbound === true && entry.projectScoped === true
+				const current = active === entry.key
 				return h(
 					'button',
 					{
@@ -12912,8 +13239,12 @@ function createSettingsViews(deps) {
 						type: 'button',
 						className: 'gbt-settingsnavitem',
 						'data-settings-nav': entry.key,
-						'data-active': active === entry.key ? 'true' : 'false',
-						'aria-current': active === entry.key ? 'page' : undefined,
+						'data-active': current ? 'true' : 'false',
+						// T-263: the rail marks a location in one long page, it no longer
+						// switches pages. A disabled project item can still be current (the
+						// reader is scrolled into its read-only section); it just cannot be
+						// clicked.
+						'aria-current': current ? 'location' : undefined,
 						disabled: disabled,
 						onClick: function () {
 							choose(entry.key)
@@ -12970,6 +13301,21 @@ function createSettingsViews(deps) {
 				: null,
 		)
 
+		// T-263: the archive section is page-owned but must sit between 关键决策 and
+		// Godot 引擎 in the continuous reading order, so the form receives the
+		// rendered section through archiveSlot.
+		const archive = h(ArchiveSection, {
+			t: t,
+			settings: snapshot.archiveSettings,
+			archivedCount: snapshot.archivedCount,
+			archivedIndexCount: snapshot.archivedIndexCount,
+			boardSize: snapshot.boardSize,
+			store: store,
+			disabled: unbound,
+			sectionId: archiveSectionId,
+			actions: archiveRef.current,
+		})
+
 		const form = h(SettingsForm, {
 			t: t,
 			actions: actionsRef.current,
@@ -12977,7 +13323,9 @@ function createSettingsViews(deps) {
 			policy: policy,
 			theme: theme,
 			onThemeChange: props.onThemeChange,
-			section: active,
+			// 'all': every section is visible at once; the rail only scrolls.
+			section: 'all',
+			archiveSlot: archive,
 			unbound: unbound,
 			engineScope: props.engineScope === undefined ? null : props.engineScope,
 			store: store,
@@ -13002,26 +13350,10 @@ function createSettingsViews(deps) {
 				h(
 					'div',
 					{ className: 'gbt-settingspane' },
-					h(
-						'div',
-						{ className: 'gbt-settingsscroll', 'data-settings-scroll': 'true' },
-						// T-242: the archive section is PAGE-owned and always mounted (the nav
-						// only shows/hides it), so a half-typed value survives a trip to
-						// another theme. While it is the active theme the form's own sections
-						// are hidden as a block: SettingsForm maps an unknown section back to
-						// 'general', so leaving it visible would show two themes at once.
-						h(ArchiveSection, {
-							t: t,
-							settings: snapshot.archiveSettings,
-							archivedCount: snapshot.archivedCount,
-							archivedIndexCount: snapshot.archivedIndexCount,
-							boardSize: snapshot.boardSize,
-							store: store,
-							active: active === 'archive',
-							actions: archiveRef.current,
-						}),
-						h('div', { hidden: active === 'archive' ? true : undefined, 'data-settings-formhost': 'true' }, form),
-					),
+					// One scroll container, one continuous document: the form's five
+					// sections plus the page-owned archive section (handed to the form
+					// through archiveSlot) are all rendered, all the time.
+					h('div', { className: 'gbt-settingsscroll', 'data-settings-scroll': 'true', ref: scrollRef }, form),
 					footer,
 				),
 			),
@@ -13080,7 +13412,23 @@ function createSettingsViews(deps) {
 		return SettingsCard
 	}
 
-	return { SettingsPage: SettingsPage, createSettingsCard: createSettingsCard }
+	// The scrollspy primitives are exported for the focused tests; the bundle only
+	// consumes SettingsPage / createSettingsCard.
+	return {
+		SettingsPage: SettingsPage,
+		createSettingsCard: createSettingsCard,
+		settingsScroll: {
+			SPY_TOP_OFFSET: SPY_TOP_OFFSET,
+			SCROLL_INSET: SCROLL_INSET,
+			SCROLL_LOCK_MS: SCROLL_LOCK_MS,
+			sectionKeyOf: sectionKeyOf,
+			sectionsOf: sectionsOf,
+			atBottomOf: atBottomOf,
+			activeSectionOf: activeSectionOf,
+			scrollToSection: scrollToSection,
+			prefersReducedMotion: prefersReducedMotion,
+		},
+	}
 }
 
 module.exports = { createSettingsViews }

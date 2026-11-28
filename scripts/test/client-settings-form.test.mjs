@@ -175,27 +175,74 @@ async function flush() {
   await Promise.resolve()
 }
 
-// ── the modal shell is gone; all five themes are sections ──────────────────
+// ── the continuous page: section 'all' keeps every theme visible ──────────
 const main = newForm()
-let tree = main.form(propsFor())
+let tree = main.form(propsFor({ section: 'all' }))
 assert.equal(tree.type, 'div')
 const treeJson = JSON.stringify(tree)
 assert.ok(!treeJson.includes('gbt-overlay'), 'the form no longer draws a modal overlay')
 assert.ok(!treeJson.includes('gbt-modal'), 'the form no longer draws the modal shell')
 assert.ok(treeJson.includes('"data-settings-sections":"true"'))
-for (const key of ['general', 'dispatch', 'retry', 'decisions', 'engine']) {
-  assert.ok(sectionOf(tree, key) !== null && sectionOf(tree, key) !== undefined, key + ' has a section')
+const sectionKeys = ['general', 'dispatch', 'retry', 'decisions', 'engine']
+const allSections = sectionKeys.map((key) => sectionOf(tree, key))
+for (const [index, key] of sectionKeys.entries()) {
+  const section = allSections[index]
+  assert.ok(section !== null && section !== undefined, key + ' has a section')
+  assert.equal(section.type, 'section', key + ' is a real section element')
+  assert.equal(section.props.hidden, undefined, key + ' is visible on the continuous page')
+  assert.equal(section.props['aria-hidden'], undefined, key + ' is not aria-hidden on the continuous page')
+  assert.equal(typeof section.props.id, 'string', key + ' carries a stable id')
+  assert.ok(section.props.id.length > key.length, key + ' id is namespaced')
 }
-// Only the selected theme is visible; the others stay mounted (drafts survive).
-for (const [key, section] of [['general', sectionOf(tree, 'general')], ['dispatch', sectionOf(tree, 'dispatch')], ['retry', sectionOf(tree, 'retry')], ['decisions', sectionOf(tree, 'decisions')], ['engine', sectionOf(tree, 'engine')]]) {
-  if (key === 'general') assert.notEqual(section.props.hidden, true, 'the selected theme is visible')
-  else assert.equal(section.props.hidden, true, key + ' is hidden while general is selected')
-}
-tree = main.form(propsFor({ section: 'decisions' }))
-assert.equal(sectionOf(tree, 'decisions').props.hidden, undefined, 'the selected theme is shown')
-assert.equal(sectionOf(tree, 'general').props.hidden, true, 'the previous theme is hidden')
-console.log('PASS  the settings body renders one section per theme, hidden not unmounted')
+assert.equal(new Set(allSections.map((section) => section.props.id)).size, sectionKeys.length, 'the section ids are distinct')
+// More than one (indeed all five) visible at once — the page is not tabbed.
+const visibleSections = allSections.filter((section) => section.props.hidden !== true)
+assert.equal(visibleSections.length, sectionKeys.length, 'first render shows every section at once')
+// The historical single-section seam still renders one section without
+// unmounting the others (the page itself always passes 'all' now).
+const legacy = main.form(propsFor())
+assert.equal(sectionOf(legacy, 'general').props.hidden, undefined, 'the single-section seam shows the named section')
+assert.equal(sectionOf(legacy, 'decisions').props.hidden, true, 'the other sections stay mounted but hidden')
+console.log('PASS  section all renders all five themes at once (continuous page)')
 
+// ── the page-owned archive section is slotted into the reading order ───────
+// The page renders 归档 itself (T-242) but it must read 常规→派发→重试→关键
+// 决策→归档→Godot 引擎 on the continuous page, so the form interleaves it.
+{
+  const block = newForm()
+  const slot = { type: 'archive-slot-stub', props: { children: 'archive' } }
+  function orderOf(view) {
+    const container = find(view, (node) => node.props && node.props['data-settings-sections'] === 'true')
+    const children = Array.isArray(container.props.children) ? container.props.children : [container.props.children]
+    return children
+      .filter(function (child) {
+        return child !== null && child !== undefined
+      })
+      .map(function (child) {
+        if (child.type === 'archive-slot-stub') return 'archive'
+        return child.props && child.props['data-settings-section']
+      })
+  }
+  assert.deepEqual(orderOf(block.form(propsFor({ section: 'all', archiveSlot: slot }))), ['general', 'dispatch', 'retry', 'decisions', 'archive', 'engine'], 'archive sits between decisions and engine')
+  assert.deepEqual(orderOf(block.form(propsFor({ section: 'all' }))), ['general', 'dispatch', 'retry', 'decisions', 'engine'], 'no archive slot means no gap')
+}
+console.log('PASS  the page-owned archive section is slotted between 关键决策 and engine')
+
+// ── every section has a heading, including the engine block ────────────────
+{
+  const block = newForm()
+  const view = block.form(propsFor({ section: 'all' }))
+  for (const key of sectionKeys) {
+    const section = sectionOf(view, key)
+    const head = find(section, (node) => node.props && node.props.className === 'gbt-settingsgrouphead')
+    assert.ok(head !== null && head !== undefined, key + ' has a group heading of its own')
+  }
+  assert.ok(JSON.stringify(sectionOf(view, 'engine')).includes('settingsNavEngine'), 'the engine section heading names the engine')
+  const headings = findAll(view, (node) => node.props && node.props.className === 'gbt-settingsgrouphead')
+    .map((node) => node.props.children)
+  assert.ok(headings.indexOf('settingsNavEngine') >= 0, 'the engine heading is part of the form copy')
+}
+console.log('PASS  every continuous-page section has its own heading')
 // ── every old control is still there ──────────────────────────────────────
 const text = JSON.stringify(tree)
 assert.ok(text.includes('maxConcurrent'))
@@ -378,6 +425,12 @@ console.log('PASS  a refused decision policy is surfaced to the page footer')
   const outcome = await block.form.actions.save()
   assert.equal(outcome.ok, false, 'a project save cannot succeed unbound')
   assert.equal(posts.length, 0, 'nothing was written')
+  // T-263: unbound hides nothing — the sections stay readable, their project
+  // fields are just disabled.
+  const unboundAll = block.form(propsFor({ section: 'all', unbound: true }))
+  for (const key of sectionKeys) {
+    assert.equal(sectionOf(unboundAll, key).props.hidden, undefined, key + ' stays visible while unbound')
+  }
   const themeView = block.form(propsFor({ unbound: true }))
   assert.equal(fieldByData(themeView, 'ui-theme').props.disabled, undefined, 'the browser theme stays editable without a project')
 }
@@ -454,6 +507,9 @@ console.log('PASS  the engine section explains a runtime without a config form')
   const secondInput = engineInputOf(second).input
   assert.ok(typeof firstInput.props.id === 'string' && firstInput.props.id.length > 0, 'the engine input has an id')
   assert.notEqual(firstInput.props.id, secondInput.props.id, 'two mounted forms cannot duplicate the engine input id')
+  const firstSectionIds = sectionKeys.map((key) => sectionOf(first.form(propsFor({ section: 'all' })), key).props.id)
+  const secondSectionIds = sectionKeys.map((key) => sectionOf(second.form(propsFor({ section: 'all' })), key).props.id)
+  assert.notEqual(firstSectionIds.join(','), secondSectionIds.join(','), 'two mounted forms cannot duplicate a section anchor id either')
   const labelled = engineInputOf(first)
   assert.equal(labelled.label.props.htmlFor, labelled.input.props.id, 'the label points at this instance\'s input')
 }
