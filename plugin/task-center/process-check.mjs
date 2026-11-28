@@ -48,7 +48,3 @@ export function createGitProcessChecker(options) {
 
   return { check: check, platform: platform }
 }
-
-export function createDefaultGitProcessChecker() {
-  return createGitProcessChecker({})
-}
