@@ -15,11 +15,18 @@
  * checkboxes: the server enforces them, the panel only states them.
  *
  * T-205: this module no longer draws the modal shell. It renders the body of the
- * settings PAGE as one hidden/shown section per theme (常规 / 派发 / 重试 /
- * 关键决策 / Godot 引擎); the page owns the title, the left navigation, the
- * scrolling right column and the save/cancel footer. Keeping every section
- * MOUNTED (hidden, not unmounted) is deliberate: a half-typed field survives a
- * trip to another theme.
+ * settings PAGE as one section per theme (常规 / 派发 / 重试 / 关键决策 /
+ * 归档 / Godot 引擎); the page owns the title, the left navigation, the
+ * scrolling right column and the save/cancel footer.
+ *
+ * T-263: the settings page is one CONTINUOUS page. The page passes section
+ * 'all', so every section is rendered visible at once (the rail became a
+ * scrollspy index, not a tab strip) and the page-owned archive section is
+ * slotted between 关键决策 and Godot 引擎 through the archiveSlot prop. Section
+ * 'all' is the production value; a single section key still renders just that
+ * one section (the historical seam) without unmounting the other inputs.
+ * Every section carries a stable data-settings-section and a per-mount id, so
+ * the page can scroll to it without depending on DOM order.
  *
  * The save/cancel footer lives in the page, so the component publishes its
  * save action on SettingsForm.actions. The action returns a promise resolving
@@ -407,7 +414,9 @@ function createSettingsForm(deps) {
 		const defaultTarget = React.useRef(null)
 		const [tick, setTick] = React.useState(0)
 		const unbound = props.unbound === true
-		const active = typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
+		// T-263: 'all' is the continuous-page value (every section visible); a single
+		// section key remains the historical seam.
+		const active = props.section === 'all' ? 'all' : typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
 		const currentConcurrent = Number.isFinite(dispatch.maxConcurrent) ? Math.max(1, Math.floor(dispatch.maxConcurrent)) : 3
 		const currentAttempts = Number.isFinite(dispatch.maxAttempts) ? Math.max(1, Math.floor(dispatch.maxAttempts)) : 3
 		const state = policyStateOf(instanceId)
@@ -640,13 +649,20 @@ function createSettingsForm(deps) {
 			)
 		}
 
-		/** One page section: mounted so drafts survive, hidden when not selected. */
+		/**
+		 * One page section. 'all' (the page) renders every section visible at
+		 * once; a single key is only the historical/test seam. The id is
+		 * per-mount (React.useId), so a second mounted page cannot duplicate it.
+		 */
+		const idBase = 'gbt-settings-section-' + String(instanceId).replace(/[^A-Za-z0-9_-]+/g, '')
+
 		function sectionPanel(key, children) {
 			const hidden = active !== 'all' && active !== key
 			return h(
 				'section',
 				{
 					key: key,
+					id: idBase + '-' + key,
 					className: 'gbt-settingssection',
 					'data-settings-section': key,
 					hidden: hidden ? true : undefined,
@@ -846,8 +862,21 @@ function createSettingsForm(deps) {
 		])
 
 		const enginePanel = sectionPanel('engine', [
-			h('div', { className: 'gbt-settingsgroup', 'data-settings-group': 'engine' }, h(EngineSection, { t: t, scope: props.engineScope === undefined ? null : props.engineScope, inputId: 'godot-bridge-engine-path-' + instanceId })),
+			h(
+				'div',
+				{ className: 'gbt-settingsgroup', 'data-settings-group': 'engine' },
+				// T-263: on a continuous page every section needs a heading of its
+				// own; the engine block used to start straight at the field.
+				h('div', { className: 'gbt-settingsgrouphead' }, t('settingsNavEngine')),
+				h(EngineSection, { t: t, scope: props.engineScope === undefined ? null : props.engineScope, inputId: 'godot-bridge-engine-path-' + instanceId }),
+			),
 		])
+
+		// T-263: the page owns the archive section but the continuous page must
+		// read 常规 → 派发 → 重试 → 关键决策 → 归档 → Godot 引擎, so the page
+		// hands the rendered archive section in here and the form interleaves it
+		// with its own sections (adjacent-sibling separators then cover all six).
+		const archiveSlot = props.archiveSlot === undefined || props.archiveSlot === null ? null : props.archiveSlot
 
 		return h(
 			'div',
@@ -856,6 +885,7 @@ function createSettingsForm(deps) {
 			dispatchPanel,
 			retryPanel,
 			decisionsPanel,
+			archiveSlot,
 			enginePanel,
 		)
 	}

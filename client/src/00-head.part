@@ -2674,17 +2674,24 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 			// read as disabled; the shared button has no dim rule in the dsh theme.
 			'.gbt-settingspage .gbt-btn:disabled{opacity:.5;cursor:not-allowed}',
 			'.gbt-settingspane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}',
-			'.gbt-settingsscroll{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px}',
-			'.gbt-settingssections{display:flex;flex-direction:column;gap:14px;width:100%;max-width:880px;margin:0 auto}',
-			'.gbt-settingssection{display:flex;flex-direction:column;gap:12px;min-width:0}',
-			// A class-level display beats the UA [hidden] rule, so the hidden
-			// section needs its own rule or every theme would render at once.
+			'.gbt-settingsscroll{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px;scroll-padding-top:16px}',
+			'.gbt-settingssections{display:flex;flex-direction:column;width:100%;max-width:880px;margin:0 auto}',
+			// T-263: one continuous page. Every section is always visible, separated by
+			// a hairline and a consistent vertical rhythm; the rail no longer hides any
+			// of them. Sections carry scroll-margin-top so anchor scrolling keeps the
+			// same breathing room as the click-to-section path.
+			'.gbt-settingssection{display:flex;flex-direction:column;gap:12px;min-width:0;padding:14px 0;scroll-margin-top:16px}',
+			'.gbt-settingssection:first-child{padding-top:0}',
+			'.gbt-settingssection:last-child{padding-bottom:0}',
+			'.gbt-settingssection + .gbt-settingssection{border-top:0.5px solid var(--dsw-alias-border-l4)}',
+			// The form still renders a single section when it is asked for one (the
+			// historical seam); a class-level display beats the UA [hidden] rule.
 			'.gbt-settingssection[hidden]{display:none}',
 			'.gbt-settingsfooter{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto;padding:10px 20px;border-top:0.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-2)}',
 			'.gbt-settingsstatus{flex:1 1 auto;min-width:0;margin:0;font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}',
 			'.gbt-settingsstatus[data-settings-status="saved"]{color:var(--dsw-alias-state-success-primary)}',
 			'.gbt-settingsstatus[data-settings-status="error"]{color:var(--dsw-alias-state-error-primary)}',
-			'@media (max-width:900px){.gbt-settingsbody{flex-direction:column}.gbt-settingsnav{flex-direction:row;width:auto;flex:0 0 auto;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:0.5px solid var(--dsw-alias-border-l4);padding:8px 10px;gap:4px}.gbt-settingsnavitem{padding:5px 10px}.gbt-settingsscroll{padding:12px 10px}.gbt-settingshead{padding:12px 10px 8px}.gbt-settingsunbound{margin:8px 10px 0}.gbt-settingsfooter{padding:8px 10px}}',
+			'@media (max-width:900px){.gbt-settingsbody{flex-direction:column}.gbt-settingsnav{flex-direction:row;width:auto;flex:0 0 auto;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:0.5px solid var(--dsw-alias-border-l4);padding:8px 10px;gap:4px}.gbt-settingsnavitem{padding:5px 10px}.gbt-settingsscroll{padding:12px 10px}.gbt-settingssection{padding:12px 0;scroll-margin-top:12px}.gbt-settingshead{padding:12px 10px 8px}.gbt-settingsunbound{margin:8px 10px 0}.gbt-settingsfooter{padding:8px 10px}}',
 			'.gbt-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:500;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}',
 			'.gbt-pill[data-status="running"]{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-success-primary)}',
 			'.gbt-pill[data-status="reviewing"]{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-warn-label)}',
