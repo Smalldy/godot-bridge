@@ -358,8 +358,6 @@ console.log('PASS  the panel modal and the shell overlay post the same answer bo
     React: React,
     h: h,
     Board: view('board'),
-    QueueView: view('queue'),
-    WorkersView: view('workers'),
     StatusView: view('status'),
     RolesView: view('roles'),
     DetailView: view('detail'),

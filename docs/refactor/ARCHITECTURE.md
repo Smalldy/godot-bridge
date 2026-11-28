@@ -63,9 +63,6 @@ client/
     views/column.cjs      Column (h + TaskCard injected; Node-testable)
     views/board.cjs       Board (React + components + board UI state injected)
     views/done-all-drawer.cjs  DoneAllDrawer (React + doneAllState + tcDayKey injected)
-    views/queue.cjs       QueueRow/QueueView (h injected)
-    views/workers.cjs     WorkersView (React + label helpers injected)
-    views/agent-row.cjs   AgentRow (React + role label + clipboard injected)
     views/role-create-form.cjs  RoleCreateForm (React + tcSplitList + role label injected)
     views/roles-view.cjs  RolesView (React + RolesEditor injected)
     views/roles-editor.cjs  RolesEditor (React + role cards/forms/helpers/state injected)
@@ -83,7 +80,6 @@ client/
     views/glyph.cjs       Glyph (h injected)
     views/task-center.cjs TaskCenter (React + all views/forms + hooks/state + project helpers injected)
     30-views-core.part    hooks, TaskCard, Column, Board, DoneAllDrawer
-    31-views-queue.part   queue/workers/pagination
     32-views-roles.part   roles editor/team
     33-views-status.part  status + activity helpers
     34-views-detail.part  detail drawer/history

@@ -668,8 +668,6 @@ console.log('PASS  T-211 a Host decisionList answer is visible in the conversati
       },
       h: h,
       Board: stubView('board'),
-      QueueView: stubView('queue'),
-      WorkersView: stubView('workers'),
       StatusView: stubView('status'),
       RolesView: stubView('roles'),
       DetailView: stubView('detail'),

@@ -395,8 +395,7 @@ function createStatusView(deps) {
 			// T-228 review: the two summaries carry DIFFERENT lock shapes. The tasks
 			// list (/state summaryOf) sends writeFileCount; the dispatch queue rows
 			// (service.summary) send the writeFiles ARRAY and no count. Read both so a
-			// READY row keeps its lock chip against a real Host (same fallback as
-			// views/queue.cjs).
+			// READY row keeps its lock chip against a real Host.
 			const lockCount = Array.isArray(task.writeFiles) ? task.writeFiles.length : Number.isFinite(task.writeFileCount) ? task.writeFileCount : 0
 			const open = function () { if (typeof props.onOpen === 'function') props.onOpen(idText) }
 			return h(
