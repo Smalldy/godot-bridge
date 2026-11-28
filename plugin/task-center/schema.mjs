@@ -1219,8 +1219,23 @@ export function normaliseMerge(raw) {
   }
 }
 
-/** A fresh dispatch record with every field present. */
-export function normaliseDispatch(raw) {
+/**
+ * T-273: a card's attempt budget — ONE implementation for the board reader and
+ * for any writer that normalises a card, so "3" lives in DISPATCH_DEFAULTS and
+ * the 1..10 bounds live in DISPATCH_LIMITS and nowhere else.
+ */
+export function normaliseDispatchMaxAttempts(value) {
+  const limit = DISPATCH_LIMITS.maxAttempts
+  if (!Number.isFinite(value)) return DISPATCH_DEFAULTS.maxAttempts
+  return Math.min(limit.max, Math.max(limit.min, Math.floor(value)))
+}
+
+/**
+ * The dispatch record the board FILE keeps: every setting present, defaults and
+ * clamping applied. T-273 — the panel-facing defaults/limits are NOT part of
+ * this shape; normaliseDispatch() layers them on top as a view.
+ */
+export function storedDispatchSettings(raw) {
   const source = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const state = source.state === 'running' ? 'running' : 'paused'
   // T-165: pause audit. A legacy board has neither field; it reads back as null
@@ -1252,6 +1267,28 @@ export function normaliseDispatch(raw) {
     error: typeof source.error === 'string' && source.error !== '' ? source.error : null,
     worktree: normaliseWorktree(source.worktree),
   }
+}
+
+/**
+ * A fresh dispatch record with every field present, plus the VIEW-ONLY
+ * `defaults`/`limits` blocks (T-273): the settings panel renders its number
+ * inputs and validates a typed value from these, so the browser half never
+ * carries a second copy of the defaults or the bounds.
+ *
+ * They are derived, not stored: board.mjs writes storedDispatchSettings() back,
+ * so the board file keeps the settings and never the constants.
+ */
+export function normaliseDispatch(raw) {
+  const stored = storedDispatchSettings(raw)
+  stored.defaults = {
+    maxConcurrent: DISPATCH_DEFAULTS.maxConcurrent,
+    maxAttempts: DISPATCH_DEFAULTS.maxAttempts,
+  }
+  stored.limits = {
+    maxConcurrent: Object.assign({}, DISPATCH_LIMITS.maxConcurrent),
+    maxAttempts: Object.assign({}, DISPATCH_LIMITS.maxAttempts),
+  }
+  return stored
 }
 
 /**

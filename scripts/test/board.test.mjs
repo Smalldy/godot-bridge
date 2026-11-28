@@ -5,11 +5,14 @@ import { join } from 'node:path'
 import { boardSizeReport, readBoard, readProjectRegistry, updateBoard, writeProjectRegistry, workspaceRegistryPath, emptyBoard, boardPath, MAX_BOARD_BYTES, MAX_HISTORY, readRoleConfig, writeRoleConfig, rolesPath } from '../../plugin/task-center/board.mjs'
 import {
   DEFAULT_ROLE_PROMPTS,
+  DISPATCH_DEFAULTS,
+  DISPATCH_LIMITS,
   ROLE_KINDS,
   ROLE_TEMPLATE_VARIABLES,
   ROLE_TEMPLATE_VARIABLE_NAMES,
   defaultRoleConfig,
   normaliseDispatch,
+  normaliseDispatchMaxAttempts,
   normaliseRoleConfig,
   normaliseWorktree,
   renderRoleTemplate,
@@ -18,6 +21,7 @@ import {
   validateRoleBinding,
   validateRoleProfile,
 } from '../../plugin/task-center/schema.mjs'
+import { ARCHIVE_DEFAULTS, ARCHIVE_LIMITS, normaliseArchiveSettings, storedArchiveSettings } from '../../plugin/task-center/archive.mjs'
 import { createFakeFs, seedBoard, boardText, PROJECT } from './support/fixtures.mjs'
 
 let failures = 0
@@ -350,6 +354,72 @@ const MERGE = {
   check(
     'the worktree/MR fields survive a write',
     again.board.tasks[0].merge !== null && again.board.tasks[0].worktree === t.worktree && again.board.dispatch.worktree.root === 'build/worktrees',
+  )
+}
+
+// ── T-273: the defaults have ONE source (schema / archive) ───────────────
+// The card attempt budget, the panel-facing defaults/limits and the archive
+// view are all derived from schema.mjs / archive.mjs. board.mjs carries no
+// local number, and the board FILE keeps the settings, never the constants.
+{
+  const fs = createFakeFs()
+  seedBoard(fs, PROJECT, JSON.stringify({ version: 2, seq: 2, tasks: [{ id: 'T-1', title: 'no budget' }] }))
+  const loaded = await read(fs)
+  check(
+    'a card without an attempt budget takes schema DISPATCH_DEFAULTS.maxAttempts',
+    loaded.board.tasks[0].maxAttempts === DISPATCH_DEFAULTS.maxAttempts,
+    String(loaded.board.tasks[0].maxAttempts),
+  )
+  check(
+    'the card budget is clamped to schema DISPATCH_LIMITS.maxAttempts',
+    normaliseDispatchMaxAttempts(0) === DISPATCH_LIMITS.maxAttempts.min &&
+      normaliseDispatchMaxAttempts(99) === DISPATCH_LIMITS.maxAttempts.max &&
+      normaliseDispatchMaxAttempts(2.7) === 2,
+    JSON.stringify([normaliseDispatchMaxAttempts(0), normaliseDispatchMaxAttempts(99), normaliseDispatchMaxAttempts(2.7)]),
+  )
+  check(
+    'normaliseDispatch carries the schema defaults and limits as a view',
+    loaded.board.dispatch.defaults.maxConcurrent === DISPATCH_DEFAULTS.maxConcurrent &&
+      loaded.board.dispatch.defaults.maxAttempts === DISPATCH_DEFAULTS.maxAttempts &&
+      loaded.board.dispatch.limits.maxAttempts.max === DISPATCH_LIMITS.maxAttempts.max,
+    JSON.stringify({ defaults: loaded.board.dispatch.defaults, limits: loaded.board.dispatch.limits }),
+  )
+  // Write the board back: the file keeps the settings and drops the view.
+  const written = await updateBoard({ fs }, { projectPath: PROJECT, mutate: (board) => board })
+  check('the board writes back through the CAS', written.ok === true, JSON.stringify(written))
+  const file = JSON.parse(boardText(fs, PROJECT))
+  check(
+    'the board FILE stores no dispatch defaults/limits copy',
+    file.dispatch.defaults === undefined && file.dispatch.limits === undefined,
+    JSON.stringify(file.dispatch),
+  )
+  check('the board FILE stores no archive defaults/limits copy', file.archive.defaults === undefined && file.archive.limits === undefined, JSON.stringify(file.archive))
+  const reread = await read(fs)
+  // archiveSettings in the API snapshot is api.mjs calling this same view
+  // function on the stored block (board.mjs keeps the file shape).
+  const archiveView = normaliseArchiveSettings(reread.board.archive)
+  check(
+    'a re-read rebuilds the dispatch view from the constants',
+    reread.board.dispatch.defaults.maxAttempts === DISPATCH_DEFAULTS.maxAttempts,
+    JSON.stringify(reread.board.dispatch.defaults),
+  )
+  check(
+    'the archive view rebuilds the defaults from archive.mjs',
+    archiveView.defaults.keepDone === ARCHIVE_DEFAULTS.keepDone && archiveView.doneAfterDays === ARCHIVE_DEFAULTS.doneAfterDays,
+    JSON.stringify(archiveView.defaults),
+  )
+  check(
+    'the archive view carries the server bounds too',
+    archiveView.limits.maxBoardBytes.max === ARCHIVE_LIMITS.maxBoardBytes.max,
+    JSON.stringify(archiveView.limits),
+  )
+  // The two archive normalisers differ by exactly the view.
+  const view = normaliseArchiveSettings({ doneAfterDays: 3 })
+  const stored = storedArchiveSettings({ doneAfterDays: 3 })
+  check(
+    'normaliseArchiveSettings = storedArchiveSettings + the view blocks',
+    view.doneAfterDays === 3 && stored.doneAfterDays === 3 && view.defaults !== undefined && view.limits !== undefined && stored.defaults === undefined && stored.limits === undefined,
+    JSON.stringify({ view: Object.keys(view), stored: Object.keys(stored) }),
   )
 }
 

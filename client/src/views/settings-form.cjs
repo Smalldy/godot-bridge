@@ -32,8 +32,26 @@
  * save action on SettingsForm.actions. The action returns a promise resolving
  * { ok, error? } instead of closing anything: a page stays where it is.
  *
- * The event list below mirrors plugin/task-center/schema.mjs DECISION_EVENT_CATALOG;
- * client-settings-form.test.mjs compares the two so they cannot drift.
+ * T-273 — the single-source rule for every number and table on this page.
+ * The server owns the defaults and the bounds:
+ *   - the dispatch settings arrive as the snapshot's `dispatch`, whose
+ *     `defaults`/`limits` blocks are built by schema.mjs from
+ *     DISPATCH_DEFAULTS / DISPATCH_LIMITS. This module renders them and
+ *     validates a typed value against them; it holds no numeric copy. A host
+ *     that sends neither leaves the field blank and the save omits that key, so
+ *     the server keeps its stored value instead of the panel inventing one.
+ *   - the done-card archive section (settings page) does the same with
+ *     archive.mjs's view.
+ *
+ * T-273 — DEPRECATED MIRROR. The event list below is still a hand-written copy
+ * of plugin/task-center/schema.mjs DECISION_EVENT_CATALOG. The single-source
+ * plan is to ship that catalog with the server's decisionPolicy view
+ * (decisions.mjs decisionPolicyView), then build the rows from it and keep only
+ * the i18n label keys here. That snapshot field does not exist yet and
+ * decisions.mjs is outside this card's change scope, so the mirror stays — and
+ * client-settings-form.test.mjs compares it with the live schema export (event
+ * order, option ids, which options may be a default, which events are fixed to
+ * ask) so it cannot drift silently. Do not add a second copy anywhere else.
  */
 function createSettingsForm(deps) {
 	const React = deps.React
@@ -43,6 +61,9 @@ function createSettingsForm(deps) {
 	/** The config field the engine-path section edits, as the host Config declares it. */
 	const ENGINE_FIELD = 'godotPath'
 
+	// T-273: the same three modes schema.mjs DECISION_MODES declares. The drift
+	// test compares this list with the server export; the mode select renders it
+	// and no other module may carry another copy.
 	const DECISION_MODES = ['ask', 'notify', 'silent']
 
 	// One entry per host event, in the aligned copy order (packet §5).
@@ -164,6 +185,25 @@ function createSettingsForm(deps) {
 
 	const SECTION_KEYS = ['general', 'dispatch', 'retry', 'decisions', 'engine']
 
+	function isRecord(value) {
+		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
+
+	/** A whole number from the server, or null when the host sent none. */
+	function serverNumber(value, fallback) {
+		if (Number.isFinite(value)) return Math.floor(value)
+		if (Number.isFinite(fallback)) return Math.floor(fallback)
+		return null
+	}
+
+	/** The server's accepted range for one dispatch setting, or null. */
+	function limitOf(limits, name) {
+		if (!isRecord(limits)) return null
+		const entry = limits[name]
+		if (!isRecord(entry) || !Number.isFinite(entry.min) || !Number.isFinite(entry.max)) return null
+		return { min: entry.min, max: entry.max }
+	}
+
 	// One drafts/baseline/resets bundle PER MOUNTED FORM, keyed by React.useId().
 	// The page explicitly allows the panel page and the plugin card to be mounted
 	// in the same document, so a module-scoped bundle would let the unsaved drafts
@@ -187,7 +227,12 @@ function createSettingsForm(deps) {
 	function rowOf(policy, scope, key) {
 		const bucket = policy === null || policy === undefined ? null : scope === 'global' ? policy.global : policy.project
 		const row = bucket !== null && bucket !== undefined ? bucket[key] : undefined
-		if (row === undefined || row === null) return { mode: 'ask', defaultOption: '', timeoutSeconds: 120, limit: null, autoRecover: null }
+		// T-273: a policy view always resolves every catalog event, so a missing row
+		// means an older/partial host. It is rendered EMPTY (the server's value is
+		// unknown), never filled with a local copy of the built-in defaults — only
+		// the mode select needs a value to show, and 'ask' is the catalog's common
+		// mode for an event with no stored override.
+		if (row === undefined || row === null) return { mode: 'ask', defaultOption: '', timeoutSeconds: null, limit: null, autoRecover: null }
 		return row
 	}
 
@@ -417,8 +462,13 @@ function createSettingsForm(deps) {
 		// T-263: 'all' is the continuous-page value (every section visible); a single
 		// section key remains the historical seam.
 		const active = props.section === 'all' ? 'all' : typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
-		const currentConcurrent = Number.isFinite(dispatch.maxConcurrent) ? Math.max(1, Math.floor(dispatch.maxConcurrent)) : 3
-		const currentAttempts = Number.isFinite(dispatch.maxAttempts) ? Math.max(1, Math.floor(dispatch.maxAttempts)) : 3
+		// T-273: the server's defaults/limits ride on the snapshot's dispatch
+		// (schema.mjs normaliseDispatch). Nothing here invents a number when they
+		// are absent: an unknown value renders blank and is left out of the save.
+		const dispatchDefaults = isRecord(dispatch.defaults) ? dispatch.defaults : null
+		const dispatchLimits = isRecord(dispatch.limits) ? dispatch.limits : null
+		const currentConcurrent = serverNumber(dispatch.maxConcurrent, dispatchDefaults === null ? null : dispatchDefaults.maxConcurrent)
+		const currentAttempts = serverNumber(dispatch.maxAttempts, dispatchDefaults === null ? null : dispatchDefaults.maxAttempts)
 		const state = policyStateOf(instanceId)
 		React.useEffect(function () {
 			return function () {
@@ -433,9 +483,15 @@ function createSettingsForm(deps) {
 		}
 
 		function numberFrom(ref, fallback) {
+			// T-273: an EMPTY input means "unchanged", not zero: the host may have sent
+			// no value at all (an older snapshot), and a save must then keep the
+			// server's stored setting instead of writing a fabricated 0.
 			if (ref !== null && ref !== undefined && ref.current !== null && ref.current !== undefined && ref.current.value !== undefined) {
-				const value = Number(ref.current.value)
-				if (Number.isFinite(value)) return Math.floor(value)
+				const raw = String(ref.current.value === null ? '' : ref.current.value).trim()
+				if (raw !== '') {
+					const value = Number(raw)
+					if (Number.isFinite(value)) return Math.floor(value)
+				}
 			}
 			return fallback
 		}
@@ -494,6 +550,19 @@ function createSettingsForm(deps) {
 			return t('error')
 		}
 
+		/** The server's range for one dispatch knob, or null when it sent none. */
+		function outOfRange(name, value) {
+			const limit = limitOf(dispatchLimits, name)
+			if (limit === null || value === null) return false
+			return value < limit.min || value > limit.max
+		}
+
+		/** The min/max attributes of one number input (undefined when unknown). */
+		function boundOf(name, edge) {
+			const limit = limitOf(dispatchLimits, name)
+			return limit === null ? undefined : limit[edge]
+		}
+
 		/**
 		 * Save the project-scoped settings and, only when the policy was edited,
 		 * the decision policy. Resolves { ok, error? }: the page shows the outcome
@@ -503,8 +572,11 @@ function createSettingsForm(deps) {
 			if (unbound === true) return Promise.resolve({ ok: false, error: t('settingsUnboundHint') })
 			const concurrency = numberFrom(concurrent, currentConcurrent)
 			const maxAttempts = numberFrom(attempts, currentAttempts)
-			if (concurrency < 1 || concurrency > 8) return Promise.resolve({ ok: false, error: t('invalidConcurrency') })
-			if (maxAttempts < 1 || maxAttempts > 10) return Promise.resolve({ ok: false, error: t('invalidMaxAttempts') })
+			// T-273: the bounds are the SERVER's. A null value means "the host sent no
+			// number and the user typed none": that key is left out of the payload and
+			// the server keeps its stored value.
+			if (outOfRange('maxConcurrent', concurrency)) return Promise.resolve({ ok: false, error: t('invalidConcurrency') })
+			if (outOfRange('maxAttempts', maxAttempts)) return Promise.resolve({ ok: false, error: t('invalidMaxAttempts') })
 			const changes = policyChanges()
 			for (const key of Object.keys(changes.events)) {
 				const patch = changes.events[key]
@@ -524,12 +596,11 @@ function createSettingsForm(deps) {
 				}
 			}
 			const targetValue = defaultTarget.current === null || defaultTarget.current === undefined ? '' : String(defaultTarget.current.value === undefined || defaultTarget.current.value === null ? '' : defaultTarget.current.value).trim()
+			const payload = { defaultTarget: targetValue }
+			if (concurrency !== null) payload.maxConcurrent = concurrency
+			if (maxAttempts !== null) payload.maxAttempts = maxAttempts
 			return store
-				.send('settings', {
-					maxConcurrent: concurrency,
-					maxAttempts: maxAttempts,
-					defaultTarget: targetValue,
-				})
+				.send('settings', payload)
 				.then(function (result) {
 					if (result.ok !== true) return { ok: false, error: t('error') }
 					const changed = Object.keys(changes.events).length > 0 || changes.reset.length > 0
@@ -716,12 +787,16 @@ function createSettingsForm(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: 1,
-						max: 8,
+						// T-273: min/max come from the server's DISPATCH_LIMITS view; an
+						// unknown value renders blank rather than as a panel default.
+						min: boundOf('maxConcurrent', 'min'),
+						max: boundOf('maxConcurrent', 'max'),
 						step: 1,
 						ref: concurrent,
-						defaultValue: String(currentConcurrent),
+						defaultValue: currentConcurrent === null ? '' : String(currentConcurrent),
+						placeholder: currentConcurrent === null && dispatchDefaults !== null && Number.isFinite(dispatchDefaults.maxConcurrent) ? String(dispatchDefaults.maxConcurrent) : undefined,
 						'data-field': 'max-concurrent',
+						'data-dispatch-unknown': currentConcurrent === null ? 'true' : undefined,
 						disabled: unbound === true,
 					}),
 				),
@@ -755,7 +830,20 @@ function createSettingsForm(deps) {
 					'div',
 					{ className: 'gbt-field' },
 					h('label', null, t('settingsMaxAttempts')),
-					h('input', { className: 'gbt-input', type: 'number', min: 1, max: 10, step: 1, ref: attempts, defaultValue: String(currentAttempts), 'data-field': 'max-attempts', disabled: unbound === true }),
+					h('input', {
+						className: 'gbt-input',
+						type: 'number',
+						// T-273: the same server-owned bounds as maxConcurrent.
+						min: boundOf('maxAttempts', 'min'),
+						max: boundOf('maxAttempts', 'max'),
+						step: 1,
+						ref: attempts,
+						defaultValue: currentAttempts === null ? '' : String(currentAttempts),
+						placeholder: currentAttempts === null && dispatchDefaults !== null && Number.isFinite(dispatchDefaults.maxAttempts) ? String(dispatchDefaults.maxAttempts) : undefined,
+						'data-field': 'max-attempts',
+						'data-dispatch-unknown': currentAttempts === null ? 'true' : undefined,
+						disabled: unbound === true,
+					}),
 				),
 				h('p', { className: 'gbt-settingsnote' }, t('settingsRetryHint')),
 			),
@@ -890,9 +978,17 @@ function createSettingsForm(deps) {
 		)
 	}
 
-	// The catalog is part of the component's contract: the drift test compares it
-	// with the server's DECISION_EVENT_CATALOG (keys, option ids and defaults).
+	// T-273: the catalog mirror is part of the component's contract ONLY so the
+	// drift test can compare it with the server's DECISION_EVENT_CATALOG. It is
+	// DEPRECATED (see the module header): the plan is to build these rows from the
+	// server's decisionPolicy.catalog and delete the mirror. Until then the test
+	// pins event order, option ids, which options may be a default, and which
+	// events are fixed to ask.
 	SettingsForm.decisionEvents = DECISION_EVENT_VIEWS
+	SettingsForm.decisionEventsSource = 'deprecated-mirror:schema.mjs#DECISION_EVENT_CATALOG'
+	// T-273: the mode enum is a second small mirror, held to the same policy — the
+	// drift test compares it with schema.mjs DECISION_MODES.
+	SettingsForm.decisionModes = DECISION_MODES
 	// The page's footer drives this; the form keeps the input refs and drafts.
 	SettingsForm.actions = formActions
 	SettingsForm.sections = SECTION_KEYS

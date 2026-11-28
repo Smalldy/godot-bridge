@@ -190,8 +190,11 @@ function compareNewestFirst(left, right) {
  * The board's stored archive settings, always complete and always in range.
  * lastSweepAt / lastSweep are DIAGNOSTICS, not settings: the panel shows
  * "20 cards moved 5 minutes ago" without a second read.
+ *
+ * T-273: this is the shape the board FILE keeps. normaliseArchiveSettings()
+ * adds the panel-facing defaults/limits view on top.
  */
-export function normaliseArchiveSettings(raw) {
+export function storedArchiveSettings(raw) {
   const source = isRecord(raw) ? raw : {}
   return {
     enabled: typeof source.enabled === 'boolean' ? source.enabled : ARCHIVE_DEFAULTS.enabled,
@@ -201,6 +204,26 @@ export function normaliseArchiveSettings(raw) {
     lastSweepAt: isIso(source.lastSweepAt) ? source.lastSweepAt : null,
     lastSweep: normaliseLastSweep(source.lastSweep),
   }
+}
+
+/**
+ * The stored settings PLUS the built-in defaults and the accepted bounds
+ * (T-273). The settings page renders its four knobs and pre-checks a typed
+ * value from these blocks, so the browser half carries no copy of
+ * ARCHIVE_DEFAULTS / ARCHIVE_LIMITS.
+ *
+ * VIEW-ONLY: the two extra blocks are derived on every read; board.mjs persists
+ * storedArchiveSettings(), so the board file never stores the constants.
+ */
+export function normaliseArchiveSettings(raw) {
+  const stored = storedArchiveSettings(raw)
+  stored.defaults = Object.assign({}, ARCHIVE_DEFAULTS)
+  stored.limits = {
+    doneAfterDays: Object.assign({}, ARCHIVE_LIMITS.doneAfterDays),
+    keepDone: Object.assign({}, ARCHIVE_LIMITS.keepDone),
+    maxBoardBytes: Object.assign({}, ARCHIVE_LIMITS.maxBoardBytes),
+  }
+  return stored
 }
 
 function normaliseLastSweep(raw) {
@@ -256,11 +279,15 @@ export function validateArchiveSettingsPatch(raw) {
   return { ok: true, patch: patch }
 }
 
-/** Merge one validated patch into the stored settings, keeping the diagnostics. */
+/**
+ * Merge one validated patch into the STORED settings, keeping the diagnostics.
+ * T-273: returns storedArchiveSettings(), so the board this produces holds what
+ * the file keeps — the panel-facing defaults/limits are added on read.
+ */
 export function applyArchiveSettings(current, patch) {
-  const base = normaliseArchiveSettings(current)
+  const base = storedArchiveSettings(current)
   const source = Object.assign({}, base, isRecord(patch) ? patch : {})
-  return normaliseArchiveSettings(source)
+  return storedArchiveSettings(source)
 }
 
 /**
@@ -337,7 +364,7 @@ export function mergeArchivedIndex(current, additions) {
  *   candidates is oldest-first and is EXACTLY what would be archived.
  */
 export function archivePlanOf(board, settings, now, boardBytes) {
-  const config = normaliseArchiveSettings(settings)
+  const config = storedArchiveSettings(settings)
   const at = Number.isFinite(now) ? now : Date.now()
   const tasks = isRecord(board) && Array.isArray(board.tasks) ? board.tasks : []
   const bytes = Number.isFinite(boardBytes) && boardBytes >= 0 ? Math.floor(boardBytes) : 0

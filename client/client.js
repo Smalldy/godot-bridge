@@ -11465,8 +11465,26 @@ module.exports = { createTaskForm }
  * save action on SettingsForm.actions. The action returns a promise resolving
  * { ok, error? } instead of closing anything: a page stays where it is.
  *
- * The event list below mirrors plugin/task-center/schema.mjs DECISION_EVENT_CATALOG;
- * client-settings-form.test.mjs compares the two so they cannot drift.
+ * T-273 — the single-source rule for every number and table on this page.
+ * The server owns the defaults and the bounds:
+ *   - the dispatch settings arrive as the snapshot's `dispatch`, whose
+ *     `defaults`/`limits` blocks are built by schema.mjs from
+ *     DISPATCH_DEFAULTS / DISPATCH_LIMITS. This module renders them and
+ *     validates a typed value against them; it holds no numeric copy. A host
+ *     that sends neither leaves the field blank and the save omits that key, so
+ *     the server keeps its stored value instead of the panel inventing one.
+ *   - the done-card archive section (settings page) does the same with
+ *     archive.mjs's view.
+ *
+ * T-273 — DEPRECATED MIRROR. The event list below is still a hand-written copy
+ * of plugin/task-center/schema.mjs DECISION_EVENT_CATALOG. The single-source
+ * plan is to ship that catalog with the server's decisionPolicy view
+ * (decisions.mjs decisionPolicyView), then build the rows from it and keep only
+ * the i18n label keys here. That snapshot field does not exist yet and
+ * decisions.mjs is outside this card's change scope, so the mirror stays — and
+ * client-settings-form.test.mjs compares it with the live schema export (event
+ * order, option ids, which options may be a default, which events are fixed to
+ * ask) so it cannot drift silently. Do not add a second copy anywhere else.
  */
 function createSettingsForm(deps) {
 	const React = deps.React
@@ -11476,6 +11494,9 @@ function createSettingsForm(deps) {
 	/** The config field the engine-path section edits, as the host Config declares it. */
 	const ENGINE_FIELD = 'godotPath'
 
+	// T-273: the same three modes schema.mjs DECISION_MODES declares. The drift
+	// test compares this list with the server export; the mode select renders it
+	// and no other module may carry another copy.
 	const DECISION_MODES = ['ask', 'notify', 'silent']
 
 	// One entry per host event, in the aligned copy order (packet §5).
@@ -11597,6 +11618,25 @@ function createSettingsForm(deps) {
 
 	const SECTION_KEYS = ['general', 'dispatch', 'retry', 'decisions', 'engine']
 
+	function isRecord(value) {
+		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
+
+	/** A whole number from the server, or null when the host sent none. */
+	function serverNumber(value, fallback) {
+		if (Number.isFinite(value)) return Math.floor(value)
+		if (Number.isFinite(fallback)) return Math.floor(fallback)
+		return null
+	}
+
+	/** The server's accepted range for one dispatch setting, or null. */
+	function limitOf(limits, name) {
+		if (!isRecord(limits)) return null
+		const entry = limits[name]
+		if (!isRecord(entry) || !Number.isFinite(entry.min) || !Number.isFinite(entry.max)) return null
+		return { min: entry.min, max: entry.max }
+	}
+
 	// One drafts/baseline/resets bundle PER MOUNTED FORM, keyed by React.useId().
 	// The page explicitly allows the panel page and the plugin card to be mounted
 	// in the same document, so a module-scoped bundle would let the unsaved drafts
@@ -11620,7 +11660,12 @@ function createSettingsForm(deps) {
 	function rowOf(policy, scope, key) {
 		const bucket = policy === null || policy === undefined ? null : scope === 'global' ? policy.global : policy.project
 		const row = bucket !== null && bucket !== undefined ? bucket[key] : undefined
-		if (row === undefined || row === null) return { mode: 'ask', defaultOption: '', timeoutSeconds: 120, limit: null, autoRecover: null }
+		// T-273: a policy view always resolves every catalog event, so a missing row
+		// means an older/partial host. It is rendered EMPTY (the server's value is
+		// unknown), never filled with a local copy of the built-in defaults — only
+		// the mode select needs a value to show, and 'ask' is the catalog's common
+		// mode for an event with no stored override.
+		if (row === undefined || row === null) return { mode: 'ask', defaultOption: '', timeoutSeconds: null, limit: null, autoRecover: null }
 		return row
 	}
 
@@ -11850,8 +11895,13 @@ function createSettingsForm(deps) {
 		// T-263: 'all' is the continuous-page value (every section visible); a single
 		// section key remains the historical seam.
 		const active = props.section === 'all' ? 'all' : typeof props.section === 'string' && SECTION_KEYS.indexOf(props.section) >= 0 ? props.section : 'general'
-		const currentConcurrent = Number.isFinite(dispatch.maxConcurrent) ? Math.max(1, Math.floor(dispatch.maxConcurrent)) : 3
-		const currentAttempts = Number.isFinite(dispatch.maxAttempts) ? Math.max(1, Math.floor(dispatch.maxAttempts)) : 3
+		// T-273: the server's defaults/limits ride on the snapshot's dispatch
+		// (schema.mjs normaliseDispatch). Nothing here invents a number when they
+		// are absent: an unknown value renders blank and is left out of the save.
+		const dispatchDefaults = isRecord(dispatch.defaults) ? dispatch.defaults : null
+		const dispatchLimits = isRecord(dispatch.limits) ? dispatch.limits : null
+		const currentConcurrent = serverNumber(dispatch.maxConcurrent, dispatchDefaults === null ? null : dispatchDefaults.maxConcurrent)
+		const currentAttempts = serverNumber(dispatch.maxAttempts, dispatchDefaults === null ? null : dispatchDefaults.maxAttempts)
 		const state = policyStateOf(instanceId)
 		React.useEffect(function () {
 			return function () {
@@ -11866,9 +11916,15 @@ function createSettingsForm(deps) {
 		}
 
 		function numberFrom(ref, fallback) {
+			// T-273: an EMPTY input means "unchanged", not zero: the host may have sent
+			// no value at all (an older snapshot), and a save must then keep the
+			// server's stored setting instead of writing a fabricated 0.
 			if (ref !== null && ref !== undefined && ref.current !== null && ref.current !== undefined && ref.current.value !== undefined) {
-				const value = Number(ref.current.value)
-				if (Number.isFinite(value)) return Math.floor(value)
+				const raw = String(ref.current.value === null ? '' : ref.current.value).trim()
+				if (raw !== '') {
+					const value = Number(raw)
+					if (Number.isFinite(value)) return Math.floor(value)
+				}
 			}
 			return fallback
 		}
@@ -11927,6 +11983,19 @@ function createSettingsForm(deps) {
 			return t('error')
 		}
 
+		/** The server's range for one dispatch knob, or null when it sent none. */
+		function outOfRange(name, value) {
+			const limit = limitOf(dispatchLimits, name)
+			if (limit === null || value === null) return false
+			return value < limit.min || value > limit.max
+		}
+
+		/** The min/max attributes of one number input (undefined when unknown). */
+		function boundOf(name, edge) {
+			const limit = limitOf(dispatchLimits, name)
+			return limit === null ? undefined : limit[edge]
+		}
+
 		/**
 		 * Save the project-scoped settings and, only when the policy was edited,
 		 * the decision policy. Resolves { ok, error? }: the page shows the outcome
@@ -11936,8 +12005,11 @@ function createSettingsForm(deps) {
 			if (unbound === true) return Promise.resolve({ ok: false, error: t('settingsUnboundHint') })
 			const concurrency = numberFrom(concurrent, currentConcurrent)
 			const maxAttempts = numberFrom(attempts, currentAttempts)
-			if (concurrency < 1 || concurrency > 8) return Promise.resolve({ ok: false, error: t('invalidConcurrency') })
-			if (maxAttempts < 1 || maxAttempts > 10) return Promise.resolve({ ok: false, error: t('invalidMaxAttempts') })
+			// T-273: the bounds are the SERVER's. A null value means "the host sent no
+			// number and the user typed none": that key is left out of the payload and
+			// the server keeps its stored value.
+			if (outOfRange('maxConcurrent', concurrency)) return Promise.resolve({ ok: false, error: t('invalidConcurrency') })
+			if (outOfRange('maxAttempts', maxAttempts)) return Promise.resolve({ ok: false, error: t('invalidMaxAttempts') })
 			const changes = policyChanges()
 			for (const key of Object.keys(changes.events)) {
 				const patch = changes.events[key]
@@ -11957,12 +12029,11 @@ function createSettingsForm(deps) {
 				}
 			}
 			const targetValue = defaultTarget.current === null || defaultTarget.current === undefined ? '' : String(defaultTarget.current.value === undefined || defaultTarget.current.value === null ? '' : defaultTarget.current.value).trim()
+			const payload = { defaultTarget: targetValue }
+			if (concurrency !== null) payload.maxConcurrent = concurrency
+			if (maxAttempts !== null) payload.maxAttempts = maxAttempts
 			return store
-				.send('settings', {
-					maxConcurrent: concurrency,
-					maxAttempts: maxAttempts,
-					defaultTarget: targetValue,
-				})
+				.send('settings', payload)
 				.then(function (result) {
 					if (result.ok !== true) return { ok: false, error: t('error') }
 					const changed = Object.keys(changes.events).length > 0 || changes.reset.length > 0
@@ -12149,12 +12220,16 @@ function createSettingsForm(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: 1,
-						max: 8,
+						// T-273: min/max come from the server's DISPATCH_LIMITS view; an
+						// unknown value renders blank rather than as a panel default.
+						min: boundOf('maxConcurrent', 'min'),
+						max: boundOf('maxConcurrent', 'max'),
 						step: 1,
 						ref: concurrent,
-						defaultValue: String(currentConcurrent),
+						defaultValue: currentConcurrent === null ? '' : String(currentConcurrent),
+						placeholder: currentConcurrent === null && dispatchDefaults !== null && Number.isFinite(dispatchDefaults.maxConcurrent) ? String(dispatchDefaults.maxConcurrent) : undefined,
 						'data-field': 'max-concurrent',
+						'data-dispatch-unknown': currentConcurrent === null ? 'true' : undefined,
 						disabled: unbound === true,
 					}),
 				),
@@ -12188,7 +12263,20 @@ function createSettingsForm(deps) {
 					'div',
 					{ className: 'gbt-field' },
 					h('label', null, t('settingsMaxAttempts')),
-					h('input', { className: 'gbt-input', type: 'number', min: 1, max: 10, step: 1, ref: attempts, defaultValue: String(currentAttempts), 'data-field': 'max-attempts', disabled: unbound === true }),
+					h('input', {
+						className: 'gbt-input',
+						type: 'number',
+						// T-273: the same server-owned bounds as maxConcurrent.
+						min: boundOf('maxAttempts', 'min'),
+						max: boundOf('maxAttempts', 'max'),
+						step: 1,
+						ref: attempts,
+						defaultValue: currentAttempts === null ? '' : String(currentAttempts),
+						placeholder: currentAttempts === null && dispatchDefaults !== null && Number.isFinite(dispatchDefaults.maxAttempts) ? String(dispatchDefaults.maxAttempts) : undefined,
+						'data-field': 'max-attempts',
+						'data-dispatch-unknown': currentAttempts === null ? 'true' : undefined,
+						disabled: unbound === true,
+					}),
 				),
 				h('p', { className: 'gbt-settingsnote' }, t('settingsRetryHint')),
 			),
@@ -12323,9 +12411,17 @@ function createSettingsForm(deps) {
 		)
 	}
 
-	// The catalog is part of the component's contract: the drift test compares it
-	// with the server's DECISION_EVENT_CATALOG (keys, option ids and defaults).
+	// T-273: the catalog mirror is part of the component's contract ONLY so the
+	// drift test can compare it with the server's DECISION_EVENT_CATALOG. It is
+	// DEPRECATED (see the module header): the plan is to build these rows from the
+	// server's decisionPolicy.catalog and delete the mirror. Until then the test
+	// pins event order, option ids, which options may be a default, and which
+	// events are fixed to ask.
 	SettingsForm.decisionEvents = DECISION_EVENT_VIEWS
+	SettingsForm.decisionEventsSource = 'deprecated-mirror:schema.mjs#DECISION_EVENT_CATALOG'
+	// T-273: the mode enum is a second small mirror, held to the same policy — the
+	// drift test compares it with schema.mjs DECISION_MODES.
+	SettingsForm.decisionModes = DECISION_MODES
 	// The page's footer drives this; the form keeps the input refs and drafts.
 	SettingsForm.actions = formActions
 	SettingsForm.sections = SECTION_KEYS
@@ -12411,6 +12507,10 @@ function createSettingsViews(deps) {
 	]
 
 	const THEME_KEY = 'gbt-theme'
+
+	function isRecord(value) {
+		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
 
 	/** The browser theme preference; a storage denial still lets the page render. */
 	function readThemePreference() {
@@ -12553,31 +12653,45 @@ function createSettingsViews(deps) {
 		return false
 	}
 
-	// ── T-242: the done-card archive section ─────────────────────────────────
+	// ── T-242 / T-273: the done-card archive section ──────────────────────────
 	// The page owns this section (not SettingsForm): the archive knobs are project
 	// settings with a stats block of their own, and they are saved through the
-	// same 'settings' action the form uses. The defaults and bounds mirror
-	// plugin/task-center/archive.mjs; the client only edits and pre-checks what it
-	// shows — the server validates and never accepts an out-of-range value.
-	const ARCHIVE_DEFAULT_SETTINGS = { enabled: true, doneAfterDays: 14, keepDone: 50, maxBoardBytes: 2 * 1024 * 1024 }
-	const ARCHIVE_DAY_LIMIT = { min: 1, max: 3650 }
-	const ARCHIVE_KEEP_LIMIT = { min: 0, max: 2000 }
-	const ARCHIVE_BYTES_LIMIT = { min: 64 * 1024, max: 32 * 1024 * 1024 }
+	// same 'settings' action the form uses.
+	//
+	// T-273 — the server is the ONLY source of the archive numbers. archive.mjs
+	// normalises the stored settings into the snapshot's archiveSettings and adds
+	// the built-in `defaults` and the accepted `limits` there; this module holds
+	// no copy of either. A field the host did not send is UNKNOWN: the input
+	// renders blank (its placeholder only names the server default), it is left
+	// out of a save, and the range check simply does not run — the server refuses
+	// an out-of-range value with invalid-archive-setting, which is mapped back to
+	// the same localized message. Nothing here is ever filled with a guessed
+	// number.
+
+	/** The numeric archive knobs, in reading order. */
+	const ARCHIVE_NUMBER_FIELDS = ['doneAfterDays', 'keepDone', 'maxBoardBytes']
 
 	function archiveSettingsOf(raw) {
-		const source = raw !== null && raw !== undefined && typeof raw === 'object' ? raw : {}
-		const pick = function (value, limit, fallback) {
+		const source = isRecord(raw) ? raw : {}
+		// The stored number as-is, or null when the host sent none. No clamping and
+		// no default here: the server already normalised the value, and inventing
+		// one would be the second source this task removed.
+		const numberOrNull = function (value) {
+			if (value === undefined || value === null) return null
 			const number = Number(value)
-			if (!Number.isFinite(number)) return fallback
-			return Math.min(limit.max, Math.max(limit.min, Math.floor(number)))
+			return Number.isFinite(number) ? number : null
 		}
 		return {
-			enabled: typeof source.enabled === 'boolean' ? source.enabled : ARCHIVE_DEFAULT_SETTINGS.enabled,
-			doneAfterDays: pick(source.doneAfterDays, ARCHIVE_DAY_LIMIT, ARCHIVE_DEFAULT_SETTINGS.doneAfterDays),
-			keepDone: pick(source.keepDone, ARCHIVE_KEEP_LIMIT, ARCHIVE_DEFAULT_SETTINGS.keepDone),
-			maxBoardBytes: pick(source.maxBoardBytes, ARCHIVE_BYTES_LIMIT, ARCHIVE_DEFAULT_SETTINGS.maxBoardBytes),
+			enabled: typeof source.enabled === 'boolean' ? source.enabled : null,
+			doneAfterDays: numberOrNull(source.doneAfterDays),
+			keepDone: numberOrNull(source.keepDone),
+			maxBoardBytes: numberOrNull(source.maxBoardBytes),
+			// The server's view blocks (archive.mjs normaliseArchiveSettings). Null
+			// for an older host: then the panel shows unknown and does not pre-check.
+			defaults: isRecord(source.defaults) ? source.defaults : null,
+			limits: isRecord(source.limits) ? source.limits : null,
 			lastSweepAt: typeof source.lastSweepAt === 'string' ? source.lastSweepAt : null,
-			lastSweep: source.lastSweep !== null && typeof source.lastSweep === 'object' ? source.lastSweep : null,
+			lastSweep: isRecord(source.lastSweep) ? source.lastSweep : null,
 		}
 	}
 
@@ -12608,43 +12722,68 @@ function createSettingsViews(deps) {
 		const keepRef = React.useRef(null)
 		const bytesRef = React.useRef(null)
 
-		function numberFrom(ref, fallback) {
+		/** An input's text, trimmed: '' is "the user typed nothing". */
+		function valueOf(ref) {
 			const node = ref !== null && ref !== undefined ? ref.current : null
-			if (node === null || node === undefined) return fallback
-			const raw = String(node.value === undefined || node.value === null ? '' : node.value).trim()
-			if (raw === '') return fallback
-			const value = Number(raw)
-			return Number.isFinite(value) ? value : Number.NaN
+			if (node === null || node === undefined) return ''
+			return String(node.value === undefined || node.value === null ? '' : node.value).trim()
+		}
+
+		/** The value one knob's input would save, or undefined for "unchanged". */
+		function typedValue(key) {
+			const raw = key === 'maxBoardBytes' ? valueOf(bytesRef) : key === 'keepDone' ? valueOf(keepRef) : valueOf(daysRef)
+			// T-273: an empty field means the host sent no value (unknown) or the user
+			// did not touch it. Either way it is omitted from the save, never replaced
+			// with a client-side default — the server keeps its stored value.
+			if (raw === '') return undefined
+			const number = Number(raw)
+			if (!Number.isFinite(number)) return Number.NaN
+			// The panel edits MB; the wire format is bytes.
+			if (key === 'maxBoardBytes') return Math.round(number * 1024 * 1024)
+			return Math.floor(number)
 		}
 
 		/** Only the values the user really moved, so a save without edits is free. */
 		function changedPatch() {
-			const node = enabledRef.current
-			const enabled = node === null || node === undefined ? settings.enabled : node.checked === true
-			const doneAfterDays = Math.floor(numberFrom(daysRef, settings.doneAfterDays))
-			const keepDone = Math.floor(numberFrom(keepRef, settings.keepDone))
-			const maxBoardBytes = Math.round(numberFrom(bytesRef, settings.maxBoardBytes / (1024 * 1024)) * 1024 * 1024)
 			const patch = {}
-			if (enabled !== settings.enabled) patch.enabled = enabled
-			if (doneAfterDays !== settings.doneAfterDays) patch.doneAfterDays = doneAfterDays
-			if (keepDone !== settings.keepDone) patch.keepDone = keepDone
-			if (maxBoardBytes !== settings.maxBoardBytes) patch.maxBoardBytes = maxBoardBytes
+			// A known switch is compared with the input; an UNKNOWN one (an older host
+			// sent no archive settings) is rendered disabled, so it can never send a
+			// fabricated true/false.
+			const node = enabledRef.current
+			if (settings.enabled !== null && node !== null && node !== undefined && (node.checked === true) !== settings.enabled) {
+				patch.enabled = node.checked === true
+			}
+			for (const key of ARCHIVE_NUMBER_FIELDS) {
+				const value = typedValue(key)
+				if (value === undefined) continue
+				if (!Number.isFinite(value)) {
+					patch[key] = Number.NaN
+					continue
+				}
+				if (settings[key] !== null && value === settings[key]) continue
+				patch[key] = value
+			}
 			return patch
 		}
 
+		/**
+		 * The server's range for one knob, or null when the host sent none. The
+		 * bounds are NOT copied here: when they are unknown the panel skips the
+		 * pre-check and the server's invalid-archive-setting refusal answers.
+		 */
+		function limitOf(key) {
+			if (settings.limits === null) return null
+			const entry = settings.limits[key]
+			if (!isRecord(entry) || !Number.isFinite(entry.min) || !Number.isFinite(entry.max)) return null
+			return { min: entry.min, max: entry.max }
+		}
+
 		function valid(patch) {
-			if (
-				patch.doneAfterDays !== undefined &&
-				(!Number.isInteger(patch.doneAfterDays) || patch.doneAfterDays < ARCHIVE_DAY_LIMIT.min || patch.doneAfterDays > ARCHIVE_DAY_LIMIT.max)
-			) {
-				return false
-			}
-			if (patch.keepDone !== undefined && (!Number.isInteger(patch.keepDone) || patch.keepDone < ARCHIVE_KEEP_LIMIT.min || patch.keepDone > ARCHIVE_KEEP_LIMIT.max)) return false
-			if (
-				patch.maxBoardBytes !== undefined &&
-				(!Number.isInteger(patch.maxBoardBytes) || patch.maxBoardBytes < ARCHIVE_BYTES_LIMIT.min || patch.maxBoardBytes > ARCHIVE_BYTES_LIMIT.max)
-			) {
-				return false
+			for (const key of ARCHIVE_NUMBER_FIELDS) {
+				if (patch[key] === undefined) continue
+				if (!Number.isInteger(patch[key])) return false
+				const limit = limitOf(key)
+				if (limit !== null && (patch[key] < limit.min || patch[key] > limit.max)) return false
 			}
 			return true
 		}
@@ -12692,6 +12831,38 @@ function createSettingsViews(deps) {
 			return h('div', { className: 'gbt-field' }, h('label', null, t(labelKey)), input, h('p', { className: 'gbt-settingsnote' }, t(hintKey)))
 		}
 
+		/** Byte knobs are edited in MB here; the wire format is bytes. */
+		function unitOf(key) {
+			return key === 'maxBoardBytes' ? 1024 * 1024 : 1
+		}
+
+		/** The server's min/max for one knob, in this input's unit. */
+		function boundOf(key, edge) {
+			const limit = limitOf(key)
+			return limit === null ? undefined : limit[edge] / unitOf(key)
+		}
+
+		/** The server default for one knob, in this input's unit, or null. */
+		function defaultTextOf(key) {
+			if (settings.defaults === null) return null
+			const value = settings.defaults[key]
+			if (!Number.isFinite(value)) return null
+			return key === 'maxBoardBytes' ? megabytesOf(value) : String(Math.floor(value))
+		}
+
+		/** The stored value in this input's unit; '' when the host sent none. */
+		function storedTextOf(key) {
+			if (settings[key] === null) return ''
+			const text = key === 'maxBoardBytes' ? megabytesOf(settings[key]) : String(Math.floor(settings[key]))
+			return text === null ? '' : text
+		}
+
+		/** A blank field's grey text: the server default, else "unknown". */
+		function placeholderOf(key) {
+			const text = defaultTextOf(key)
+			return text === null ? t('settingsArchiveCountUnknown') : text
+		}
+
 		return h(
 			'section',
 			{
@@ -12714,7 +12885,17 @@ function createSettingsViews(deps) {
 				h(
 					'label',
 					{ className: 'gbt-policyguard', 'data-archive-field': 'enabled' },
-					h('input', { type: 'checkbox', ref: enabledRef, defaultChecked: settings.enabled, disabled: disabled, 'data-archive-input': 'enabled' }),
+					h('input', {
+						type: 'checkbox',
+						ref: enabledRef,
+						defaultChecked: settings.enabled === true,
+						// T-273: an unknown switch is not editable — rendering it unchecked
+						// would claim "off", and a save could then write a fabrication.
+						disabled: disabled || settings.enabled === null,
+						title: settings.enabled === null ? t('settingsArchiveCountUnknown') : undefined,
+						'data-archive-input': 'enabled',
+						'data-archive-unknown': settings.enabled === null ? 'true' : undefined,
+					}),
 					t('settingsArchiveEnabled'),
 				),
 				h('p', { className: 'gbt-settingsnote' }, t('settingsArchiveEnabledHint')),
@@ -12724,13 +12905,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: ARCHIVE_DAY_LIMIT.min,
-						max: ARCHIVE_DAY_LIMIT.max,
+						min: boundOf('doneAfterDays', 'min'),
+						max: boundOf('doneAfterDays', 'max'),
 						step: 1,
 						ref: daysRef,
-						defaultValue: String(settings.doneAfterDays),
+						defaultValue: storedTextOf('doneAfterDays'),
+						placeholder: settings.doneAfterDays === null ? placeholderOf('doneAfterDays') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'doneAfterDays',
+						'data-archive-unknown': settings.doneAfterDays === null ? 'true' : undefined,
 					}),
 				),
 				field(
@@ -12739,13 +12922,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: ARCHIVE_KEEP_LIMIT.min,
-						max: ARCHIVE_KEEP_LIMIT.max,
+						min: boundOf('keepDone', 'min'),
+						max: boundOf('keepDone', 'max'),
 						step: 1,
 						ref: keepRef,
-						defaultValue: String(settings.keepDone),
+						defaultValue: storedTextOf('keepDone'),
+						placeholder: settings.keepDone === null ? placeholderOf('keepDone') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'keepDone',
+						'data-archive-unknown': settings.keepDone === null ? 'true' : undefined,
 					}),
 				),
 				field(
@@ -12754,13 +12939,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: 0.0625,
-						max: 32,
+						min: boundOf('maxBoardBytes', 'min'),
+						max: boundOf('maxBoardBytes', 'max'),
 						step: 0.5,
 						ref: bytesRef,
-						defaultValue: megabytesOf(settings.maxBoardBytes),
+						defaultValue: storedTextOf('maxBoardBytes'),
+						placeholder: settings.maxBoardBytes === null ? placeholderOf('maxBoardBytes') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'maxBoardBytes',
+						'data-archive-unknown': settings.maxBoardBytes === null ? 'true' : undefined,
 					}),
 				),
 			),
