@@ -1,9 +1,18 @@
 // Model tests: dependency graph, readiness, transitions, leases and dispatch
-// settings. No filesystem and no Cordis — service.mjs is pure.
+// settings. service.mjs itself is pure (no filesystem, no Cordis); the one file
+// read below is the T-280 source guard pinning where the attempt budget lives.
 
+import { readFileSync } from 'node:fs'
 import { boardPath, emptyBoard, readBoard } from '../../plugin/task-center/board.mjs'
 import { createFakeFs } from './support/fixtures.mjs'
-import { TASK_HEARTBEAT_MS, TASK_LEASE_EXTENSION_MAX_MS, TASK_LEASE_MS, TASK_LEASE_REMINDER_MS } from '../../plugin/task-center/schema.mjs'
+import {
+  DISPATCH_DEFAULTS,
+  DISPATCH_LIMITS,
+  TASK_HEARTBEAT_MS,
+  TASK_LEASE_EXTENSION_MAX_MS,
+  TASK_LEASE_MS,
+  TASK_LEASE_REMINDER_MS,
+} from '../../plugin/task-center/schema.mjs'
 import { mergeEligible, recordMergeResult } from '../../plugin/task-center/merge.mjs'
 import {
   approveReview,
@@ -114,6 +123,75 @@ const ids = (board) => board.tasks.map((task) => task.id).join(',')
   board = created.board
   const second = make(board, 'B')
   check('the next id is T-2', second.task.id === 'T-2')
+}
+
+// ── T-280: the create path takes its attempt budget from schema ────────────
+// The default and the bounds live in schema DISPATCH_DEFAULTS / DISPATCH_LIMITS
+// only. createTask normalises through normaliseDispatchMaxAttempts, so there is
+// no second "3" to drift: a card gets the schema default, an explicit value
+// takes effect, and out-of-range or non-numeric input is clamped — never stored
+// raw.
+{
+  const defaulted = make(base(), 'budget default').task
+  check(
+    'T-280 a created card without a budget takes DISPATCH_DEFAULTS.maxAttempts',
+    defaulted.maxAttempts === DISPATCH_DEFAULTS.maxAttempts,
+    String(defaulted.maxAttempts),
+  )
+  const explicit = make(base(), 'budget explicit', { maxAttempts: 7 }).task
+  check('T-280 an explicit budget takes effect', explicit.maxAttempts === 7, String(explicit.maxAttempts))
+  const below = make(base(), 'budget below', { maxAttempts: 0 }).task
+  const above = make(base(), 'budget above', { maxAttempts: 99 }).task
+  check(
+    'T-280 an out-of-range budget is clamped to DISPATCH_LIMITS',
+    below.maxAttempts === DISPATCH_LIMITS.maxAttempts.min && above.maxAttempts === DISPATCH_LIMITS.maxAttempts.max,
+    JSON.stringify([below.maxAttempts, above.maxAttempts]),
+  )
+  const fractional = make(base(), 'budget fraction', { maxAttempts: 2.7 }).task
+  check('T-280 a fractional budget is floored', fractional.maxAttempts === 2, String(fractional.maxAttempts))
+  for (const missing of [undefined, null, '3', Number.NaN]) {
+    const created = make(base(), 'budget missing', { maxAttempts: missing })
+    const stored = created.ok === true ? created.task.maxAttempts : undefined
+    check(
+      'T-280 a missing/invalid budget (' + String(missing) + ') stores the schema default, not an illegal value',
+      created.ok === true && stored === DISPATCH_DEFAULTS.maxAttempts && Number.isInteger(stored) && stored >= DISPATCH_LIMITS.maxAttempts.min && stored <= DISPATCH_LIMITS.maxAttempts.max,
+      JSON.stringify(created.ok === true ? stored : created.code),
+    )
+  }
+  // The update path shares the normaliser and keeps its old no-op rule: a value
+  // that is not a number never overwrites the stored budget.
+  const board = make(base(), 'budget update').board
+  const lowered = updateTask(board, 'T-1', { maxAttempts: 0 }, T0, '@me')
+  check(
+    'T-280 an update clamps like create',
+    lowered.ok === true && lowered.task.maxAttempts === DISPATCH_LIMITS.maxAttempts.min,
+    JSON.stringify(lowered.ok === true ? lowered.task.maxAttempts : lowered.code),
+  )
+  const noop = updateTask(lowered.board, 'T-1', { maxAttempts: 'many' }, T0, '@me')
+  check(
+    'T-280 a non-numeric update never stores an illegal budget',
+    noop.ok === true && noop.task.maxAttempts === DISPATCH_LIMITS.maxAttempts.min,
+    JSON.stringify(noop.ok === true ? noop.task.maxAttempts : noop.code),
+  )
+}
+
+// T-280 source guard: the literal fallback and the local 1..10 clamp must not
+// grow back in service.mjs — schema.normaliseDispatchMaxAttempts is the only
+// normaliser for a card budget.
+{
+  const source = readFileSync(new URL('../../plugin/task-center/service.mjs', import.meta.url), 'utf8')
+  const budgetLines = source.split('\n').filter((line) => line.indexOf('maxAttempts') >= 0)
+  check(
+    'T-280 service.mjs carries no local attempt-budget clamp',
+    budgetLines.every((line) => !/Math\.(min|max)\(/.test(line)),
+    JSON.stringify(budgetLines.filter((line) => /Math\.(min|max)\(/.test(line))),
+  )
+  const normaliserCalls = (source.match(/normaliseDispatchMaxAttempts\(/g) || []).length
+  check(
+    'T-280 both card writers normalise through schema (create + update)',
+    normaliserCalls >= 2,
+    String(normaliserCalls),
+  )
 }
 
 // dependency validation
