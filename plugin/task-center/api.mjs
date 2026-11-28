@@ -5227,9 +5227,6 @@ export function createApi(ctx, options) {
     // for it explicitly or names the project it belongs to — nothing is inferred.
     const panelSession = typeof opts.sessionId === 'string' && opts.sessionId !== '' ? opts.sessionId : null
     const summaryOnly = opts.full === false
-    // Core is the first-paint answer: board + counts + dispatch, no host-wide
-    // session/worktree/environment/agent inventory.
-    const core = opts.core === true
     // T-210 LIGHT first paint: the board + counts + dispatch AND the light
     // project/session scope, so the header is ready the moment the cards are.
     // Everything that is a host inventory (agent tree, worktrees, environment,
@@ -5237,7 +5234,7 @@ export function createApi(ctx, options) {
     // /meta endpoint, which the panel loads independently and which cannot
     // block the board.
     const light = opts.light === true
-    const deferred = core === true || light === true
+    const deferred = light === true
     // T-210: opt-in per-segment timings (`/state?...&timings=1`), so a slow
     // answer can be ATTRIBUTED instead of guessed at.
     const timer = opts.timings === true ? createTiming() : null
@@ -5488,7 +5485,7 @@ export function createApi(ctx, options) {
       decisionRevision: decisionRevision,
       decisionsError: decisionsError,
       // T-198: the resolved decision policy (global default + project override)
-      // the settings page edits. Deferred from the core first paint like roles.
+      // the settings page edits. Deferred from the light first paint like roles.
       decisionPolicy: heavy === null ? null : heavy.decisionPolicy,
       tasks: tasks,
       locks: locks.view(state.memory.locks, board, now).map((lock) =>

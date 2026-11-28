@@ -124,8 +124,8 @@ function decisionIdOf(result) {
  * A wait-for-the-user answer is a stable contract: `status`, `waitForUser`,
  * `retryable`, `decisionId`, `decision`, `decisions` and `next` always survive
  * the tool layer, so the model never has to infer "stop and wait" from an
- * opaque error string or, worse, from an empty object. `nextStep`/`team` keep
- * their T-110 meaning for panel-scope refusals.
+ * opaque error string or, worse, from an empty object. `nextStep` keeps its
+ * T-110 meaning for panel-scope refusals.
  */
 function refusalEnvelope(result) {
   const decisionId = decisionIdOf(result)
@@ -155,7 +155,6 @@ function refusalEnvelope(result) {
     // T-110: a refusal that tells the model what to DO must survive the tool
     // envelope, otherwise the instruction is lost on the way to the session.
     nextStep: result.nextStep === undefined ? null : result.nextStep,
-    team: result.team === undefined ? null : result.team,
   }
 }
 
@@ -173,7 +172,6 @@ function emptyResultEnvelope(action) {
     decisions: null,
     next: null,
     nextStep: null,
-    team: null,
   }
 }
 

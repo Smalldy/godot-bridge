@@ -116,13 +116,20 @@ check(
   }
 }
 
-// first paint: core=1 defers metadata but keeps the board
+// first paint: light=1 is the split first paint — it defers metadata but keeps the board
 {
-  const res = await call(surface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT) + '&core=1', {})
+  const res = await call(surface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT) + '&light=1', {})
   const payload = res.json()
-  check('core keeps the board and counts', payload.ok === true && Array.isArray(payload.tasks) && typeof payload.counts === 'object')
-  check('core defers the agent tree', payload.agentTree.available === false && payload.agentTree.error === 'deferred')
-  check('core still has no legacy team fields', payload.workers === undefined && payload.teams === undefined && payload.agents === undefined && payload.team === undefined)
+  check('light keeps the board and counts', payload.ok === true && Array.isArray(payload.tasks) && typeof payload.counts === 'object')
+  check('light defers the agent tree', payload.agentTree.available === false && payload.agentTree.error === 'deferred')
+  check(
+    'light is the split first paint the panel polls',
+    payload.scope !== null && payload.scope.light === true && payload.metadata.split === true && payload.metadata.light === true && payload.metadata.deferred.indexOf('agentTree') >= 0,
+    JSON.stringify({ scope: payload.scope === null ? null : payload.scope.light, metadata: payload.metadata }),
+  )
+  check('light still has no legacy team fields', payload.workers === undefined && payload.teams === undefined && payload.agents === undefined && payload.team === undefined)
+  const full = await call(surface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT), {})
+  check('the full /state read still answers the host inventory', full.json().ok === true && full.json().agentTree.available === true && full.json().scope.light === false, JSON.stringify({ tree: full.json().agentTree.available, scope: full.json().scope === null ? null : full.json().scope.light }))
 }
 
 // create, start, pause, get, board through the action route
@@ -788,20 +795,20 @@ function seedManyCards(rig, count) {
 }
 
 // ── T-210: the 200-card performance budget ──────────────────────────────────
-// Budget: the light core answer under 200 ms, the WARM metadata under 2 s, on a
+// Budget: the light first paint under 200 ms, the WARM metadata under 2 s, on a
 // 200-card board. Both are measured through the real route handlers.
 {
   const perfRig = createRig({ taskAgents: createFakeTaskAgents() })
   const boardBytes = seedManyCards(perfRig, 200)
   const perfSurface = install(perfRig)
-  const coreStarted = Date.now()
-  const coreRes = await call(perfSurface, STATE_PATH + '?light=1&timings=1', {})
-  const coreMs = Date.now() - coreStarted
-  const corePayload = coreRes.json()
-  check('T-210 the 200-card light answer is complete', corePayload.ok === true && corePayload.counts.total === 200, JSON.stringify(corePayload.counts))
-  const coreBytes = JSON.stringify(corePayload).length
-  check('T-210 the 200-card core answer is under 200 ms', coreMs < 200, String(coreMs) + 'ms  segments=' + JSON.stringify(corePayload.timings === undefined ? null : corePayload.timings.segments))
-  check('T-210 the light answer stays a fraction of the board', corePayload.tasks.length <= 200 && coreBytes < boardBytes, 'payload=' + String(coreBytes) + 'B board=' + String(boardBytes) + 'B')
+  const lightStarted = Date.now()
+  const lightRes = await call(perfSurface, STATE_PATH + '?light=1&timings=1', {})
+  const lightMs = Date.now() - lightStarted
+  const lightPayload = lightRes.json()
+  check('T-210 the 200-card light answer is complete', lightPayload.ok === true && lightPayload.counts.total === 200, JSON.stringify(lightPayload.counts))
+  const lightBytes = JSON.stringify(lightPayload).length
+  check('T-210 the 200-card light answer is under 200 ms', lightMs < 200, String(lightMs) + 'ms  segments=' + JSON.stringify(lightPayload.timings === undefined ? null : lightPayload.timings.segments))
+  check('T-210 the light answer stays a fraction of the board', lightPayload.tasks.length <= 200 && lightBytes < boardBytes, 'payload=' + String(lightBytes) + 'B board=' + String(boardBytes) + 'B')
   // Cold metadata first (the cache is per project+session, the previous blocks
   // used another project), then the WARM answer the 2.5 s poll sees.
   await call(perfSurface, META_PATH, {})
@@ -812,7 +819,7 @@ function seedManyCards(rig, count) {
   check('T-210 the warm 200-card metadata is a cache hit', warmPayload.ok === true && warmPayload.cache === 'hit', warmPayload.cache)
   check('T-210 the warm 200-card metadata is under 2 s', warmMs < 2000, String(warmMs) + 'ms  segments=' + JSON.stringify(warmPayload.timings === undefined ? null : warmPayload.timings.segments))
   console.log(
-    'PASS  T-210 200 cards: core ' + String(coreMs) + 'ms (<200, ' + String(coreBytes) + 'B), warm metadata ' + String(warmMs) + 'ms (<2000, ' + String(JSON.stringify(warmPayload).length) + 'B), board ' + String(boardBytes) + 'B',
+    'PASS  T-210 200 cards: light ' + String(lightMs) + 'ms (<200, ' + String(lightBytes) + 'B), warm metadata ' + String(warmMs) + 'ms (<2000, ' + String(JSON.stringify(warmPayload).length) + 'B), board ' + String(boardBytes) + 'B',
   )
 }
 
@@ -1818,7 +1825,7 @@ function seedManyCards(rig, count) {
       state.json().ok === true && stateTree !== null && stateTree.available === true && stateTree.activeOnly === true && stateTree.agentTotal === agentTotal && stateIds.indexOf('session-history-reviewer') < 0 && stateIds.length === 4,
       JSON.stringify({ ok: state.json().ok, ids: stateIds, agentTotal: stateTree === null ? null : stateTree.agentTotal }),
     )
-    const light = await call(surface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT) + '&core=1')
+    const light = await call(surface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT) + '&light=1')
     const lightTree = light.json().agentTree
     check(
       'T-241 the deferred tree shape carries the new fields too',
@@ -1997,7 +2004,7 @@ function archiveHarness() {
 // ── the settings save: valid, refused (old value kept), flat spelling ────────
 {
   const h = archiveHarness()
-  let res = await h.call(STATE_PATH + '?core=1', {})
+  let res = await h.call(STATE_PATH + '?light=1', {})
   let payload = res.json()
   check(
     'T-242 /state carries the archive settings and an empty index on a legacy board',
@@ -2007,7 +2014,7 @@ function archiveHarness() {
   res = await h.post({ action: 'settings', archive: { doneAfterDays: 0 } })
   payload = res.json()
   check('T-242 an out-of-range archive setting is refused through the route and names the field', payload.ok === false && payload.code === 'invalid-archive-setting' && payload.field === 'doneAfterDays', res.text.substring(0, 400))
-  res = await h.call(STATE_PATH + '?core=1', {})
+  res = await h.call(STATE_PATH + '?light=1', {})
   check('T-242 a refused save KEEPS the old value (nothing was written)', res.json().archiveSettings.doneAfterDays === 14, JSON.stringify(res.json().archiveSettings))
   res = await h.post({ action: 'settings', archive: { doneAfterDays: 7, keepDone: 5, maxBoardBytes: 1024 * 1024 } })
   payload = res.json()
@@ -2017,7 +2024,7 @@ function archiveHarness() {
   check('T-242 the flat archive* spelling is accepted too', payload.ok === true && payload.archive.keepDone === 3, res.text.substring(0, 300))
   check(
     'T-242 the stored settings survive into the next /state read',
-    (await h.call(STATE_PATH + '?core=1', {})).json().archiveSettings.maxBoardBytes === 1024 * 1024,
+    (await h.call(STATE_PATH + '?light=1', {})).json().archiveSettings.maxBoardBytes === 1024 * 1024,
   )
   // Restore keepDone 5 for the sweep below.
   await h.post({ action: 'settings', archive: { keepDone: 5 } })
@@ -2028,7 +2035,7 @@ function archiveHarness() {
 {
   const h = archiveHarness()
   await h.post({ action: 'settings', archive: { enabled: false, keepDone: 5, doneAfterDays: 7 } })
-  const disabledState = (await h.call(STATE_PATH + '?core=1', {})).json()
+  const disabledState = (await h.call(STATE_PATH + '?light=1', {})).json()
   check(
     'T-242 /state reports the disabled switch and the stored thresholds (the page renders these, not defaults)',
     disabledState.archiveSettings.enabled === false && disabledState.archiveSettings.doneAfterDays === 7 && disabledState.archiveSettings.keepDone === 5,
@@ -2117,7 +2124,7 @@ function archiveHarness() {
   res = await h.call(LIST_PATH + '?archived=1&limit=200', {})
   payload = res.json()
   check('T-242 the archive list answers the whole cold set', payload.count === 55 && payload.nextCursor === null, JSON.stringify({ count: payload.count, cursor: payload.nextCursor }))
-  res = await h.call(STATE_PATH + '?core=1', {})
+  res = await h.call(STATE_PATH + '?light=1', {})
   payload = res.json()
   const hotIds = payload.tasks.map((task) => task.id)
   check(
