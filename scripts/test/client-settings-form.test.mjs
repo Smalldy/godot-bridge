@@ -12,7 +12,15 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { DECISION_EVENT_CATALOG, resolveDecisionPolicy } from '../../plugin/task-center/schema.mjs'
+import {
+  DECISION_EVENT_CATALOG,
+  DECISION_MODES,
+  DISPATCH_DEFAULTS,
+  DISPATCH_LIMITS,
+  isDecisionDefaultOptionAllowed,
+  isDecisionEventFixedAsk,
+  resolveDecisionPolicy,
+} from '../../plugin/task-center/schema.mjs'
 
 const require = createRequire(import.meta.url)
 const { createSettingsForm } = require('../../client/src/views/settings-form.cjs')
@@ -99,7 +107,16 @@ const policy = {
   guards: { deleteDependencyTreeRequiresWord: true, timeoutNeverDeletes: true },
   errors: [],
 }
-const dispatch = { maxConcurrent: 3, maxAttempts: 2, defaultTarget: '' }
+// T-273: the snapshot's dispatch carries the SERVER's defaults/limits view
+// (schema.mjs normaliseDispatch); the form renders from it and must not have a
+// number of its own.
+const dispatch = {
+  maxConcurrent: 3,
+  maxAttempts: 2,
+  defaultTarget: '',
+  defaults: { maxConcurrent: DISPATCH_DEFAULTS.maxConcurrent, maxAttempts: DISPATCH_DEFAULTS.maxAttempts },
+  limits: { maxConcurrent: Object.assign({}, DISPATCH_LIMITS.maxConcurrent), maxAttempts: Object.assign({}, DISPATCH_LIMITS.maxAttempts) },
+}
 const engineScope = {
   calls: [],
   snapshot: { status: 'ready', revision: 1, value: { godotPath: 'C:\\Godot\\godot.exe' }, user: { godotPath: 'C:\\Godot\\godot.exe' }, writable: true },
@@ -264,12 +281,22 @@ assert.ok(text.includes('decisionModeLabel') && text.includes('decisionDefaultLa
 assert.ok(text.includes('decisionTimeoutLabel') && text.includes('decisionLimitLabel') && text.includes('decisionAutoRecoverLabel'), 'the numeric columns exist')
 assert.ok(text.includes('decisionResetAll'), 'reset-all exists')
 
-// The event catalog is the server's, in order, with the same option ids.
+// T-273: the event table is still a DEPRECATED client mirror of the server
+// catalog (the server does not ship its catalog in the decisionPolicy view yet),
+// so the test pins every structural property against the live schema export:
+// order, option ids, which options may be a default, which events are fixed to
+// ask, and the mode list. A drift here fails instead of shipping a divergent table.
 assert.ok(Array.isArray(main.form.decisionEvents), 'the component exposes its event catalog for the drift test')
+assert.equal(main.form.decisionEventsSource, 'deprecated-mirror:schema.mjs#DECISION_EVENT_CATALOG', 'the mirror is published with its deprecation marker')
 assert.deepEqual(main.form.decisionEvents.map((entry) => entry.key), DECISION_EVENT_CATALOG.map((entry) => entry.key), 'the panel lists every catalog event in order')
+assert.deepEqual(main.form.decisionModes, DECISION_MODES, 'the mode list is the server DECISION_MODES')
 for (const entry of DECISION_EVENT_CATALOG) {
   const view = main.form.decisionEvents.filter((candidate) => candidate.key === entry.key)[0]
   assert.deepEqual(view.options.map((option) => option.id), entry.options.map((option) => option.id), entry.key + ' keeps the server option ids')
+  for (const option of view.options) {
+    assert.equal(option.noDefault === true, !isDecisionDefaultOptionAllowed(entry.key, option.id), entry.key + '/' + option.id + ' keeps the server default-option rule')
+  }
+  assert.equal(view.fixedMode, isDecisionEventFixedAsk(entry.key) ? 'ask' : undefined, entry.key + ' keeps the server fixed-mode guard')
   assert.ok(HEAD.includes('decisionEvent_' + entry.key.replace(/-/g, '_') + ':'), entry.key + ' has an i18n event label')
   for (const option of entry.options) {
     assert.ok(HEAD.includes('decisionOpt_' + entry.key.replace(/-/g, '_') + '_' + option.id.replace(/-/g, '_') + ':'), entry.key + '/' + option.id + ' has an i18n option label')
@@ -337,6 +364,104 @@ console.log('PASS  save sends the dispatch settings (and nothing else)')
   assert.equal(posts[0].body.defaultTarget, 'origin/main', 'the typed default target is trimmed and saved')
 }
 console.log('PASS  the inputs the user sees are the values that are written')
+
+// ── T-273: the panel has no dispatch default of its own ───────────────────
+// The server owns the number: an older snapshot that omits both the value and
+// the defaults must render BLANK (not a client-side 3) and must omit the key
+// from the save, so the server keeps whatever it already stored.
+{
+  const block = newForm()
+  const view = block.form(propsFor({ section: 'dispatch', dispatch: { state: 'paused', defaultTarget: '' } }))
+  const concurrentInput = fieldByData(view, 'max-concurrent')
+  const attemptsInput = fieldByData(view, 'max-attempts')
+  assert.equal(concurrentInput.props.defaultValue, '', 'an unknown concurrency is blank, not a client default')
+  assert.equal(attemptsInput.props.defaultValue, '', 'an unknown attempt budget is blank, not a client default')
+  assert.equal(concurrentInput.props['data-dispatch-unknown'], 'true', 'the blank state is marked for the reader')
+  assert.equal(attemptsInput.props['data-dispatch-unknown'], 'true')
+  assert.equal(concurrentInput.props.min, undefined, 'without server limits there is no client range')
+  assert.equal(attemptsInput.props.max, undefined, 'without server limits there is no client range')
+  posts.length = 0
+  const outcome = await block.form.actions.save()
+  assert.equal(outcome.ok, true, 'an untouched unknown form saves without inventing a number')
+  assert.equal(posts.length, 1)
+  assert.equal(Object.hasOwn(posts[0].body, 'maxConcurrent'), false, 'the unknown concurrency is omitted')
+  assert.equal(Object.hasOwn(posts[0].body, 'maxAttempts'), false, 'the unknown attempt budget is omitted')
+  assert.equal(posts[0].body.defaultTarget, '')
+}
+console.log('PASS  T-273 an unknown dispatch renders blank and is omitted from the save')
+
+// ── T-273: a server-supplied default is the effective value ───────────────
+// The server normalises an unset knob to DISPATCH_DEFAULTS before it answers, so
+// a default is the value the server would use. The panel renders THAT number —
+// never one of its own — and a save writes back exactly what the server said.
+{
+  const block = newForm()
+  const view = block.form(
+    propsFor({
+      section: 'retry',
+      dispatch: { state: 'paused', defaultTarget: '', defaults: { maxAttempts: 7 }, limits: { maxAttempts: { min: 2, max: 9 } } },
+    }),
+  )
+  const attemptsInput = fieldByData(view, 'max-attempts')
+  assert.equal(attemptsInput.props.defaultValue, '7', 'the server default is rendered as the effective value')
+  assert.equal(attemptsInput.props['data-dispatch-unknown'], undefined, 'a defaulted value is not unknown')
+  assert.equal(attemptsInput.props.min, 2, 'the range is the server range')
+  assert.equal(attemptsInput.props.max, 9, 'the range is the server range')
+  posts.length = 0
+  await block.form.actions.save()
+  assert.equal(posts[0].body.maxAttempts, 7, 'the number written back is the server default, not a client one')
+}
+console.log('PASS  T-273 a server-supplied default is rendered and saved as the effective value')
+
+// ── T-273: the bounds are the server's, not a hardcoded 1..8 / 1..10 ───────
+{
+  const narrow = newForm()
+  const view = narrow.form(propsFor({ section: 'dispatch', dispatch: Object.assign({}, dispatch, { limits: { maxConcurrent: { min: 1, max: 4 }, maxAttempts: { min: 1, max: 2 } } }) }))
+  fieldByData(view, 'max-concurrent').props.ref.current = { value: '5' }
+  posts.length = 0
+  let outcome = await narrow.form.actions.save()
+  assert.equal(outcome.ok, false, 'a value beyond the SERVER range is refused')
+  assert.equal(outcome.error, 'invalidConcurrency')
+  assert.equal(posts.length, 0, 'nothing was written')
+  fieldByData(view, 'max-concurrent').props.ref.current = { value: '4' }
+  fieldByData(view, 'max-attempts').props.ref.current = { value: '3' }
+  outcome = await narrow.form.actions.save()
+  assert.equal(outcome.ok, false, 'the attempt budget obeys the server range too')
+  assert.equal(outcome.error, 'invalidMaxAttempts')
+  // With no limits the form cannot pre-check: the value goes to the server,
+  // which is the authority.
+  const open = newForm()
+  const openView = open.form(propsFor({ section: 'dispatch', dispatch: { state: 'paused', maxConcurrent: 3, maxAttempts: 2, defaultTarget: '' } }))
+  fieldByData(openView, 'max-concurrent').props.ref.current = { value: '9' }
+  posts.length = 0
+  outcome = await open.form.actions.save()
+  assert.equal(outcome.ok, true, 'without server limits the save is not blocked by a client rule')
+  assert.equal(posts[0].body.maxConcurrent, 9, 'the server decides whether 9 is acceptable')
+}
+console.log('PASS  T-273 dispatch bounds come from the snapshot, not the panel')
+
+// ── T-273: a policy row the host omitted is blank, not a 120s copy ────────
+{
+  const partial = {
+    version: 1,
+    mode: 'effective',
+    defaults: Object.assign({}, defaults),
+    global: Object.assign({}, globalView),
+    project: Object.assign({}, projectView),
+    overrides: { global: {}, project: {} },
+    storage: null,
+    guards: {},
+    errors: [],
+  }
+  delete partial.defaults.reopen
+  delete partial.global.reopen
+  delete partial.project.reopen
+  const block = newForm()
+  const view = block.form(propsFor({ section: 'decisions', policy: partial }))
+  const timeout = fieldOf(rows(view).get('reopen'), 'timeout')
+  assert.equal(timeout.props.value, '', 'an unresolved event shows an empty deadline, never a fabricated 120')
+}
+console.log('PASS  T-273 an omitted policy row is not filled with a client default')
 
 // ── editing a field is sent as the decisionPolicy patch ────────────────────
 {

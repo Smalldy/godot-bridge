@@ -31,6 +31,7 @@ import {
   defaultRoleConfig,
   normaliseBlockedReason,
   normaliseDispatch,
+  normaliseDispatchMaxAttempts,
   normaliseKind,
   normaliseMerge,
   normaliseReport,
@@ -40,11 +41,13 @@ import {
   normaliseTest,
   normaliseVerification,
   normaliseVerify,
+  storedDispatchSettings,
 } from './schema.mjs'
 // T-242: the cold done-card archive lives next to the board. board.mjs only
-// needs its two normalisers: the settings block and the archived-card index the
-// dependency graph reads.
-import { normaliseArchiveSettings, normaliseArchivedIndex } from './archive.mjs'
+// needs the STORED settings normaliser (the panel-facing defaults/limits view is
+// added by normaliseArchiveSettings where the snapshot is built) and the
+// archived-card index the dependency graph reads.
+import { normaliseArchivedIndex, storedArchiveSettings } from './archive.mjs'
 
 export { BOARD_DIRECTORY, BOARD_FILENAME, BOARD_VERSION, MAX_BOARD_BYTES, MAX_HISTORY, ROLE_CONFIG_FILENAME }
 
@@ -545,7 +548,7 @@ export function emptyBoard(now) {
     handoff: normaliseHandoff(null),
     // T-242: the archive settings and the index of cards that already moved out
     // of the hot board. Both are tiny (a handful of bytes per archived card).
-    archive: normaliseArchiveSettings(null),
+    archive: storedArchiveSettings(null),
     archivedDone: [],
     updatedAt: at,
   }
@@ -710,7 +713,9 @@ function normaliseTask(raw, index, now) {
   const capped =
     history.length > MAX_HISTORY ? [history[0]].concat(history.slice(history.length - (MAX_HISTORY - 1))) : history
   const attempts = Number.isFinite(raw.attempts) ? Math.max(0, Math.floor(raw.attempts)) : 0
-  const maxAttempts = Number.isFinite(raw.maxAttempts) ? Math.min(10, Math.max(1, Math.floor(raw.maxAttempts))) : 3
+  // T-273: the card's attempt budget comes from schema's ONE implementation
+  // (DISPATCH_DEFAULTS / DISPATCH_LIMITS), not a local "3" and a local 1..10.
+  const maxAttempts = normaliseDispatchMaxAttempts(raw.maxAttempts)
   // Infrastructure interruptions (host restart, plugin reload) are counted
   // SEPARATELY from attempts: they refund the attempt, so a development host that
   // reloads five times does not block a healthy task. See interruptDispatch.
@@ -874,7 +879,7 @@ function normaliseBoard(parsed, now) {
       // simply drops both fields on its next write, which loses the archive
       // settings but never a card — the archive file keeps every card). A
       // version bump would make the old row REFUSE the board, which is worse.
-      archive: normaliseArchiveSettings(source.archive),
+      archive: storedArchiveSettings(source.archive),
       archivedDone: normaliseArchivedIndex(source.archivedDone),
       updatedAt: isIso(source.updatedAt) ? source.updatedAt : iso(now),
     },
@@ -887,6 +892,24 @@ function isStale(error) {
   return /FS_STALE_VERSION/.test(String(error.message || ''))
 }
 
+/**
+ * T-273: what the board FILE keeps.
+ *
+ * `dispatch.defaults/limits` and the archive `defaults/limits` blocks are DERIVED
+ * from schema.mjs / archive.mjs for the settings panel; storing them would make
+ * the file a second (and stale-able) copy of the constants on every board. Every
+ * write goes through writeOnce, so this is the one place that strips them — the
+ * in-memory board keeps the view, the file keeps the settings.
+ */
+function storedBoard(board) {
+  const copy = Object.assign({}, board)
+  if (copy.dispatch !== null && typeof copy.dispatch === 'object' && !Array.isArray(copy.dispatch)) {
+    copy.dispatch = storedDispatchSettings(copy.dispatch)
+  }
+  copy.archive = storedArchiveSettings(copy.archive)
+  return copy
+}
+
 async function writeOnce(io, options, board, version) {
   try {
     const target = await io.fs.resolve(boardPath(options.projectPath), {
@@ -894,7 +917,7 @@ async function writeOnce(io, options, board, version) {
       signal: options.signal,
     })
     const expected = version === null ? { kind: 'createIfAbsent' } : { kind: 'replaceIfVersion', version: version }
-    const text = JSON.stringify(board, null, 2) + '\n'
+    const text = JSON.stringify(storedBoard(board), null, 2) + '\n'
     const outcome = await io.fs.writeText(target, text, expected, options.signal, options.sandboxPolicy)
     // bytes: the size of what landed, so the read cache can describe the written
     // board without pairing a write with a second read (T-232).

@@ -19,6 +19,10 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 // T-242: drive the page with the REAL snapshot projection (review round 1).
 import { loadClientStateProjection } from './support/client-state.mjs'
+// T-273: the archive defaults/bounds are the SERVER's. The test builds the
+// snapshot from archive.mjs's own view so a client-side copy would show up as a
+// mismatch instead of passing by coincidence.
+import { ARCHIVE_DEFAULTS, ARCHIVE_LIMITS, normaliseArchiveSettings } from '../../plugin/task-center/archive.mjs'
 
 const require = createRequire(import.meta.url)
 const { createSettingsViews } = require('../../client/src/views/settings-page.cjs')
@@ -754,10 +758,12 @@ console.log('PASS  a narrow viewport keeps the index row above the continuous pa
 }
 console.log('PASS  the scrollspy primitives pick the section under the reading line and scroll the container')
 
-// ── T-242: the archive section reads the REAL Host snapshot ──────────────
-// The four knobs mirror plugin/task-center/archive.mjs and the server refuses an
-// out-of-range save; the page pre-checks the same bounds so a typo never leaves
-// the browser, and the footer save drives BOTH halves (dispatch form + archive).
+// ── T-242 / T-273: the archive section reads the REAL Host snapshot ───────
+// T-273: plugin/task-center/archive.mjs is the single source. The snapshot's
+// archiveSettings carries the stored values PLUS the server's defaults/limits
+// (normaliseArchiveSettings), and the page renders and pre-checks from that view
+// — it holds no copy of a default or a bound. The footer save drives BOTH halves
+// (dispatch form + archive).
 // The snapshot comes from tcSnapshot() in client/src/15-client-state.part — the
 // SAME projection the shipped panel uses — because review round 1 proved a
 // hand-built snapshot hides a projection that drops these fields.
@@ -775,14 +781,17 @@ console.log('PASS  the scrollspy primitives pick the section under the reading l
       dispatch: dispatch,
       metadata: { split: true, light: true, deferred: [], errors: {} },
       boardSize: { bytes: 902000, limit: 32 * 1024 * 1024, percent: 2.7, level: 'ok', cards: 60, bytesPerCard: 15000, headroomCards: 1000, warning: null },
-      archiveSettings: {
+      // The exact payload the server builds: the stored settings plus its view
+      // blocks. A client that kept its own copy would still pass the value checks
+      // below, but the bounds/placeholder checks further down would not.
+      archiveSettings: normaliseArchiveSettings({
         enabled: false,
         doneAfterDays: 21,
         keepDone: 40,
         maxBoardBytes: 4 * 1024 * 1024,
         lastSweepAt: '2026-11-25T10:20:00.000Z',
         lastSweep: { at: '2026-11-25T10:20:00.000Z', archived: 12, boardBytes: 900000 },
-      },
+      }),
       archivedIndexCount: 12,
       archivedCount: 12,
       archiveRange: null,
@@ -791,6 +800,8 @@ console.log('PASS  the scrollspy primitives pick the section under the reading l
     '',
   )
   assert.equal(projected.archiveSettings.enabled, false, 'the projection keeps the stored archive settings')
+  assert.equal(projected.archiveSettings.defaults.doneAfterDays, ARCHIVE_DEFAULTS.doneAfterDays, 'the projection keeps the server defaults view')
+  assert.equal(projected.archiveSettings.limits.keepDone.max, ARCHIVE_LIMITS.keepDone.max, 'the projection keeps the server bounds view')
   assert.equal(projected.archivedIndexCount, 12, 'the projection keeps the board index count')
   const archiveSnapshot = Object.assign({}, projected, { decisionPolicy: policy })
   const archiveHarness = createHarness()
@@ -823,6 +834,13 @@ console.log('PASS  the scrollspy primitives pick the section under the reading l
   assert.equal(String(bytesInput.props.defaultValue), '4', 'the stored byte threshold is shown in MB')
   assert.equal(enabledInput.props.defaultChecked, false, 'a stored enabled:false renders UNCHECKED')
   assert.equal(daysInput.props.disabled, false, 'a bound archive field is editable')
+  // T-273: the input range is the SERVER range, not a client constant.
+  assert.equal(daysInput.props.min, ARCHIVE_LIMITS.doneAfterDays.min, 'the day range is the server range')
+  assert.equal(daysInput.props.max, ARCHIVE_LIMITS.doneAfterDays.max, 'the day range is the server range')
+  assert.equal(keepInput.props.max, ARCHIVE_LIMITS.keepDone.max, 'the keep range is the server range')
+  assert.equal(bytesInput.props.min, ARCHIVE_LIMITS.maxBoardBytes.min / (1024 * 1024), 'the size range is the server range, in MB')
+  assert.equal(bytesInput.props.max, ARCHIVE_LIMITS.maxBoardBytes.max / (1024 * 1024), 'the size range is the server range, in MB')
+  assert.equal(daysInput.props['data-archive-unknown'], undefined, 'a stored value is not marked unknown')
   // No edit => no request.
   posts.length = 0
   let outcome = await archiveElement.props.actions.save()
@@ -844,7 +862,8 @@ console.log('PASS  the scrollspy primitives pick the section under the reading l
   outcome = await archiveElement.props.actions.save()
   assert.deepEqual(outcome, { ok: true, changed: 1 })
   assert.deepEqual(posts[0].body, { archive: { doneAfterDays: 30 } })
-  // Out-of-range values are refused BEFORE the host is asked.
+  // T-273: an out-of-range value is refused BEFORE the host is asked, using the
+  // bounds the SNAPSHOT carried (the panel has none of its own).
   const keepRefReset = keepInput.props.ref
   keepRefReset.current = { value: '999999' }
   posts.length = 0
@@ -873,5 +892,74 @@ console.log('PASS  the scrollspy primitives pick the section under the reading l
   assert.equal(find(afterBoth, (node) => node.props && node.props['data-settings-status'] === 'saved').props.children, 'settingsSaved')
   console.log('PASS  T-242 the archive theme renders the REAL snapshot values and one footer save drives both halves')
 }
+
+// ── T-273: an older host that omits archive fields is shown as UNKNOWN ────
+// The panel holds no default of its own. A field the host did not send renders
+// blank (the placeholder may name the server default), is left out of a save,
+// and — when the host sent no bounds — is not range-checked in the browser: the
+// server's invalid-archive-setting refusal answers instead.
+{
+  const oldHost = { lastSweepAt: null, lastSweep: null }
+  const snapshot = Object.assign({}, boundSnapshot, { project: '/repo', archiveSettings: oldHost, decisionPolicy: policy })
+  const harness = createHarness()
+  const views = newViews(harness)
+  const mounted = mount(harness, views, pageProps({ snapshot: snapshot }))
+  const element = archiveElementOf(mounted.tree)
+  assert.ok(element !== null && element !== undefined, 'the page still mounts the archive section')
+  harness.begin('archive')
+  const section = element.type(element.props)
+  const daysInput = find(section, (node) => node.props && node.props['data-archive-input'] === 'doneAfterDays')
+  const keepInput = find(section, (node) => node.props && node.props['data-archive-input'] === 'keepDone')
+  const enabledInput = find(section, (node) => node.props && node.props['data-archive-input'] === 'enabled')
+  assert.equal(daysInput.props.defaultValue, '', 'an absent day threshold is blank, not 14')
+  assert.equal(keepInput.props.defaultValue, '', 'an absent keep count is blank, not 50')
+  assert.equal(daysInput.props['data-archive-unknown'], 'true', 'the unknown field is marked for the reader')
+  assert.equal(enabledInput.props['data-archive-unknown'], 'true', 'an unknown switch is marked too')
+  assert.equal(enabledInput.props.disabled, true, 'an unknown switch cannot be toggled into a fabricated value')
+  assert.equal(daysInput.props.placeholder, 'settingsArchiveCountUnknown', 'with no server default the field says unknown')
+  assert.equal(daysInput.props.min, undefined, 'without server bounds there is no client range')
+  posts.length = 0
+  let outcome = await element.props.actions.save()
+  assert.deepEqual(outcome, { ok: true, changed: 0 }, 'an untouched unknown section saves nothing')
+  assert.equal(posts.length, 0, 'no fabricated defaults were written')
+  // A typed number is a real intent: it is sent, and without server bounds the
+  // browser does not pretend to know the range.
+  daysInput.props.ref.current = { value: '30' }
+  keepInput.props.ref.current = { value: '999999' }
+  outcome = await element.props.actions.save()
+  assert.equal(outcome.ok, true, 'no client rule blocks the value when the host sent no bounds')
+  assert.deepEqual(posts[0].body, { archive: { doneAfterDays: 30, keepDone: 999999 } }, 'only what the user typed is sent')
+}
+
+// The server default may stand in as the placeholder of a blank field.
+{
+  const defaultsOnly = { lastSweepAt: null, lastSweep: null, defaults: { doneAfterDays: 14, keepDone: 50, maxBoardBytes: 2 * 1024 * 1024 } }
+  const snapshot = Object.assign({}, boundSnapshot, { project: '/repo', archiveSettings: defaultsOnly, decisionPolicy: policy })
+  const harness = createHarness()
+  const views = newViews(harness)
+  const mounted = mount(harness, views, pageProps({ snapshot: snapshot }))
+  const element = archiveElementOf(mounted.tree)
+  harness.begin('archive')
+  const section = element.type(element.props)
+  const daysInput = find(section, (node) => node.props && node.props['data-archive-input'] === 'doneAfterDays')
+  const bytesInput = find(section, (node) => node.props && node.props['data-archive-input'] === 'maxBoardBytes')
+  assert.equal(daysInput.props.defaultValue, '', 'the value stays blank')
+  assert.equal(daysInput.props.placeholder, '14', 'the blank field names the server default')
+  assert.equal(bytesInput.props.placeholder, '2', 'the byte default is shown in MB')
+  posts.length = 0
+  const outcome = await element.props.actions.save()
+  assert.deepEqual(outcome, { ok: true, changed: 0 }, 'a placeholder is not a value: nothing is saved')
+  assert.equal(posts.length, 0)
+}
+
+// The panel's source carries no archive default or bound of its own.
+{
+  const pageSource = readFileSync(new URL('../../client/src/views/settings-page.cjs', import.meta.url), 'utf8')
+  assert.ok(!pageSource.includes('ARCHIVE_DEFAULT_SETTINGS'), 'the client-side defaults copy is gone')
+  assert.ok(!/ARCHIVE_(DAY|KEEP|BYTES)_LIMIT/.test(pageSource), 'the client-side bounds copy is gone')
+  assert.ok(!pageSource.includes('3650') && !pageSource.includes('2000'), 'no archive bound is hardcoded in the page')
+  assert.ok(pageSource.includes('settings.defaults') && pageSource.includes('settings.limits'), 'the section reads the server view')
+}
+console.log('PASS  T-273 archive defaults and bounds come from the server; an unknown field stays unknown')
 
 console.log('PASS  SettingsPage is a continuous page with a scrollspy rail and a save/cancel footer');

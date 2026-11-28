@@ -64,6 +64,10 @@ function createSettingsViews(deps) {
 
 	const THEME_KEY = 'gbt-theme'
 
+	function isRecord(value) {
+		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
+
 	/** The browser theme preference; a storage denial still lets the page render. */
 	function readThemePreference() {
 		try {
@@ -205,31 +209,45 @@ function createSettingsViews(deps) {
 		return false
 	}
 
-	// ── T-242: the done-card archive section ─────────────────────────────────
+	// ── T-242 / T-273: the done-card archive section ──────────────────────────
 	// The page owns this section (not SettingsForm): the archive knobs are project
 	// settings with a stats block of their own, and they are saved through the
-	// same 'settings' action the form uses. The defaults and bounds mirror
-	// plugin/task-center/archive.mjs; the client only edits and pre-checks what it
-	// shows — the server validates and never accepts an out-of-range value.
-	const ARCHIVE_DEFAULT_SETTINGS = { enabled: true, doneAfterDays: 14, keepDone: 50, maxBoardBytes: 2 * 1024 * 1024 }
-	const ARCHIVE_DAY_LIMIT = { min: 1, max: 3650 }
-	const ARCHIVE_KEEP_LIMIT = { min: 0, max: 2000 }
-	const ARCHIVE_BYTES_LIMIT = { min: 64 * 1024, max: 32 * 1024 * 1024 }
+	// same 'settings' action the form uses.
+	//
+	// T-273 — the server is the ONLY source of the archive numbers. archive.mjs
+	// normalises the stored settings into the snapshot's archiveSettings and adds
+	// the built-in `defaults` and the accepted `limits` there; this module holds
+	// no copy of either. A field the host did not send is UNKNOWN: the input
+	// renders blank (its placeholder only names the server default), it is left
+	// out of a save, and the range check simply does not run — the server refuses
+	// an out-of-range value with invalid-archive-setting, which is mapped back to
+	// the same localized message. Nothing here is ever filled with a guessed
+	// number.
+
+	/** The numeric archive knobs, in reading order. */
+	const ARCHIVE_NUMBER_FIELDS = ['doneAfterDays', 'keepDone', 'maxBoardBytes']
 
 	function archiveSettingsOf(raw) {
-		const source = raw !== null && raw !== undefined && typeof raw === 'object' ? raw : {}
-		const pick = function (value, limit, fallback) {
+		const source = isRecord(raw) ? raw : {}
+		// The stored number as-is, or null when the host sent none. No clamping and
+		// no default here: the server already normalised the value, and inventing
+		// one would be the second source this task removed.
+		const numberOrNull = function (value) {
+			if (value === undefined || value === null) return null
 			const number = Number(value)
-			if (!Number.isFinite(number)) return fallback
-			return Math.min(limit.max, Math.max(limit.min, Math.floor(number)))
+			return Number.isFinite(number) ? number : null
 		}
 		return {
-			enabled: typeof source.enabled === 'boolean' ? source.enabled : ARCHIVE_DEFAULT_SETTINGS.enabled,
-			doneAfterDays: pick(source.doneAfterDays, ARCHIVE_DAY_LIMIT, ARCHIVE_DEFAULT_SETTINGS.doneAfterDays),
-			keepDone: pick(source.keepDone, ARCHIVE_KEEP_LIMIT, ARCHIVE_DEFAULT_SETTINGS.keepDone),
-			maxBoardBytes: pick(source.maxBoardBytes, ARCHIVE_BYTES_LIMIT, ARCHIVE_DEFAULT_SETTINGS.maxBoardBytes),
+			enabled: typeof source.enabled === 'boolean' ? source.enabled : null,
+			doneAfterDays: numberOrNull(source.doneAfterDays),
+			keepDone: numberOrNull(source.keepDone),
+			maxBoardBytes: numberOrNull(source.maxBoardBytes),
+			// The server's view blocks (archive.mjs normaliseArchiveSettings). Null
+			// for an older host: then the panel shows unknown and does not pre-check.
+			defaults: isRecord(source.defaults) ? source.defaults : null,
+			limits: isRecord(source.limits) ? source.limits : null,
 			lastSweepAt: typeof source.lastSweepAt === 'string' ? source.lastSweepAt : null,
-			lastSweep: source.lastSweep !== null && typeof source.lastSweep === 'object' ? source.lastSweep : null,
+			lastSweep: isRecord(source.lastSweep) ? source.lastSweep : null,
 		}
 	}
 
@@ -260,43 +278,68 @@ function createSettingsViews(deps) {
 		const keepRef = React.useRef(null)
 		const bytesRef = React.useRef(null)
 
-		function numberFrom(ref, fallback) {
+		/** An input's text, trimmed: '' is "the user typed nothing". */
+		function valueOf(ref) {
 			const node = ref !== null && ref !== undefined ? ref.current : null
-			if (node === null || node === undefined) return fallback
-			const raw = String(node.value === undefined || node.value === null ? '' : node.value).trim()
-			if (raw === '') return fallback
-			const value = Number(raw)
-			return Number.isFinite(value) ? value : Number.NaN
+			if (node === null || node === undefined) return ''
+			return String(node.value === undefined || node.value === null ? '' : node.value).trim()
+		}
+
+		/** The value one knob's input would save, or undefined for "unchanged". */
+		function typedValue(key) {
+			const raw = key === 'maxBoardBytes' ? valueOf(bytesRef) : key === 'keepDone' ? valueOf(keepRef) : valueOf(daysRef)
+			// T-273: an empty field means the host sent no value (unknown) or the user
+			// did not touch it. Either way it is omitted from the save, never replaced
+			// with a client-side default — the server keeps its stored value.
+			if (raw === '') return undefined
+			const number = Number(raw)
+			if (!Number.isFinite(number)) return Number.NaN
+			// The panel edits MB; the wire format is bytes.
+			if (key === 'maxBoardBytes') return Math.round(number * 1024 * 1024)
+			return Math.floor(number)
 		}
 
 		/** Only the values the user really moved, so a save without edits is free. */
 		function changedPatch() {
-			const node = enabledRef.current
-			const enabled = node === null || node === undefined ? settings.enabled : node.checked === true
-			const doneAfterDays = Math.floor(numberFrom(daysRef, settings.doneAfterDays))
-			const keepDone = Math.floor(numberFrom(keepRef, settings.keepDone))
-			const maxBoardBytes = Math.round(numberFrom(bytesRef, settings.maxBoardBytes / (1024 * 1024)) * 1024 * 1024)
 			const patch = {}
-			if (enabled !== settings.enabled) patch.enabled = enabled
-			if (doneAfterDays !== settings.doneAfterDays) patch.doneAfterDays = doneAfterDays
-			if (keepDone !== settings.keepDone) patch.keepDone = keepDone
-			if (maxBoardBytes !== settings.maxBoardBytes) patch.maxBoardBytes = maxBoardBytes
+			// A known switch is compared with the input; an UNKNOWN one (an older host
+			// sent no archive settings) is rendered disabled, so it can never send a
+			// fabricated true/false.
+			const node = enabledRef.current
+			if (settings.enabled !== null && node !== null && node !== undefined && (node.checked === true) !== settings.enabled) {
+				patch.enabled = node.checked === true
+			}
+			for (const key of ARCHIVE_NUMBER_FIELDS) {
+				const value = typedValue(key)
+				if (value === undefined) continue
+				if (!Number.isFinite(value)) {
+					patch[key] = Number.NaN
+					continue
+				}
+				if (settings[key] !== null && value === settings[key]) continue
+				patch[key] = value
+			}
 			return patch
 		}
 
+		/**
+		 * The server's range for one knob, or null when the host sent none. The
+		 * bounds are NOT copied here: when they are unknown the panel skips the
+		 * pre-check and the server's invalid-archive-setting refusal answers.
+		 */
+		function limitOf(key) {
+			if (settings.limits === null) return null
+			const entry = settings.limits[key]
+			if (!isRecord(entry) || !Number.isFinite(entry.min) || !Number.isFinite(entry.max)) return null
+			return { min: entry.min, max: entry.max }
+		}
+
 		function valid(patch) {
-			if (
-				patch.doneAfterDays !== undefined &&
-				(!Number.isInteger(patch.doneAfterDays) || patch.doneAfterDays < ARCHIVE_DAY_LIMIT.min || patch.doneAfterDays > ARCHIVE_DAY_LIMIT.max)
-			) {
-				return false
-			}
-			if (patch.keepDone !== undefined && (!Number.isInteger(patch.keepDone) || patch.keepDone < ARCHIVE_KEEP_LIMIT.min || patch.keepDone > ARCHIVE_KEEP_LIMIT.max)) return false
-			if (
-				patch.maxBoardBytes !== undefined &&
-				(!Number.isInteger(patch.maxBoardBytes) || patch.maxBoardBytes < ARCHIVE_BYTES_LIMIT.min || patch.maxBoardBytes > ARCHIVE_BYTES_LIMIT.max)
-			) {
-				return false
+			for (const key of ARCHIVE_NUMBER_FIELDS) {
+				if (patch[key] === undefined) continue
+				if (!Number.isInteger(patch[key])) return false
+				const limit = limitOf(key)
+				if (limit !== null && (patch[key] < limit.min || patch[key] > limit.max)) return false
 			}
 			return true
 		}
@@ -344,6 +387,38 @@ function createSettingsViews(deps) {
 			return h('div', { className: 'gbt-field' }, h('label', null, t(labelKey)), input, h('p', { className: 'gbt-settingsnote' }, t(hintKey)))
 		}
 
+		/** Byte knobs are edited in MB here; the wire format is bytes. */
+		function unitOf(key) {
+			return key === 'maxBoardBytes' ? 1024 * 1024 : 1
+		}
+
+		/** The server's min/max for one knob, in this input's unit. */
+		function boundOf(key, edge) {
+			const limit = limitOf(key)
+			return limit === null ? undefined : limit[edge] / unitOf(key)
+		}
+
+		/** The server default for one knob, in this input's unit, or null. */
+		function defaultTextOf(key) {
+			if (settings.defaults === null) return null
+			const value = settings.defaults[key]
+			if (!Number.isFinite(value)) return null
+			return key === 'maxBoardBytes' ? megabytesOf(value) : String(Math.floor(value))
+		}
+
+		/** The stored value in this input's unit; '' when the host sent none. */
+		function storedTextOf(key) {
+			if (settings[key] === null) return ''
+			const text = key === 'maxBoardBytes' ? megabytesOf(settings[key]) : String(Math.floor(settings[key]))
+			return text === null ? '' : text
+		}
+
+		/** A blank field's grey text: the server default, else "unknown". */
+		function placeholderOf(key) {
+			const text = defaultTextOf(key)
+			return text === null ? t('settingsArchiveCountUnknown') : text
+		}
+
 		return h(
 			'section',
 			{
@@ -366,7 +441,17 @@ function createSettingsViews(deps) {
 				h(
 					'label',
 					{ className: 'gbt-policyguard', 'data-archive-field': 'enabled' },
-					h('input', { type: 'checkbox', ref: enabledRef, defaultChecked: settings.enabled, disabled: disabled, 'data-archive-input': 'enabled' }),
+					h('input', {
+						type: 'checkbox',
+						ref: enabledRef,
+						defaultChecked: settings.enabled === true,
+						// T-273: an unknown switch is not editable — rendering it unchecked
+						// would claim "off", and a save could then write a fabrication.
+						disabled: disabled || settings.enabled === null,
+						title: settings.enabled === null ? t('settingsArchiveCountUnknown') : undefined,
+						'data-archive-input': 'enabled',
+						'data-archive-unknown': settings.enabled === null ? 'true' : undefined,
+					}),
 					t('settingsArchiveEnabled'),
 				),
 				h('p', { className: 'gbt-settingsnote' }, t('settingsArchiveEnabledHint')),
@@ -376,13 +461,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: ARCHIVE_DAY_LIMIT.min,
-						max: ARCHIVE_DAY_LIMIT.max,
+						min: boundOf('doneAfterDays', 'min'),
+						max: boundOf('doneAfterDays', 'max'),
 						step: 1,
 						ref: daysRef,
-						defaultValue: String(settings.doneAfterDays),
+						defaultValue: storedTextOf('doneAfterDays'),
+						placeholder: settings.doneAfterDays === null ? placeholderOf('doneAfterDays') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'doneAfterDays',
+						'data-archive-unknown': settings.doneAfterDays === null ? 'true' : undefined,
 					}),
 				),
 				field(
@@ -391,13 +478,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: ARCHIVE_KEEP_LIMIT.min,
-						max: ARCHIVE_KEEP_LIMIT.max,
+						min: boundOf('keepDone', 'min'),
+						max: boundOf('keepDone', 'max'),
 						step: 1,
 						ref: keepRef,
-						defaultValue: String(settings.keepDone),
+						defaultValue: storedTextOf('keepDone'),
+						placeholder: settings.keepDone === null ? placeholderOf('keepDone') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'keepDone',
+						'data-archive-unknown': settings.keepDone === null ? 'true' : undefined,
 					}),
 				),
 				field(
@@ -406,13 +495,15 @@ function createSettingsViews(deps) {
 					h('input', {
 						className: 'gbt-input',
 						type: 'number',
-						min: 0.0625,
-						max: 32,
+						min: boundOf('maxBoardBytes', 'min'),
+						max: boundOf('maxBoardBytes', 'max'),
 						step: 0.5,
 						ref: bytesRef,
-						defaultValue: megabytesOf(settings.maxBoardBytes),
+						defaultValue: storedTextOf('maxBoardBytes'),
+						placeholder: settings.maxBoardBytes === null ? placeholderOf('maxBoardBytes') : undefined,
 						disabled: disabled,
 						'data-archive-input': 'maxBoardBytes',
+						'data-archive-unknown': settings.maxBoardBytes === null ? 'true' : undefined,
 					}),
 				),
 			),
