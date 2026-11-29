@@ -553,8 +553,19 @@ export function createApi(ctx, options) {
   //   - a poll inside the window reuses the answer (warm),
   //   - concurrent requests share ONE host call instead of stacking,
   //   - /meta can serve a warm answer in well under the 2 s budget.
-  // The window is deliberately short: liveness is stale at most that long.
-  const AGENT_ROWS_TTL_MS = 2500
+  //
+  // T-289: the window is a DISPLAY window, not evidence, and the catalog read it
+  // hides is O(tree) on the host (T-287: 404 rows ≈ 17-20 s on every cold read;
+  // 44 ms PER CATALOG ROW, independent of the project's session count). A 2.5 s
+  // window meant a 10 s panel poll paid that read on almost every poll. The
+  // window is therefore long enough to cover a poll period, and only DISPLAY /
+  // advisory reads use it: a takeover still reads fresh (see aliveIdsByRoot's
+  // { fresh: true } and handoffOf), so the shorter staleness window is not a
+  // safety property that was traded away here.
+  const AGENT_ROWS_TTL_MS = 45 * 1000
+  // A read that FAILED is not evidence: retry it on the old short cadence
+  // instead of hiding a transient failure for 45 s.
+  const AGENT_ROWS_ERROR_TTL_MS = 2500
   // 30 s: the DSH directory scan is per participating session, so it is the
   // one read that must not repeat on every metadata rebuild (the panel's own
   // /state poll is 2.5 s and the metadata window is 10 s). Liveness for a
@@ -565,13 +576,30 @@ export function createApi(ctx, options) {
     const raw = Number(process.env.GODOT_BRIDGE_META_TTL_MS)
     return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 10 * 1000
   })()
+  // T-289: the ONE host-tree read a /meta request may still wait for. It is the
+  // same bound T-221 gave the last-resort agent-tree read, so a hung catalog can
+  // never hold a poll past it: past the bound the answer degrades (handoff
+  // partial, agent tree unavailable) instead of failing. A test / an operator can
+  // tighten it with GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS.
+  const agentTreeTimeoutMs = (() => {
+    const raw = Number(process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS)
+    if (Number.isFinite(raw) && raw > 0) return Math.floor(raw)
+    return Number.isFinite(opts.agentTreeTimeoutMs) ? Math.max(1, Math.floor(opts.agentTreeTimeoutMs)) : AGENT_LIST_TIMEOUT_MS
+  })()
   // T-239: the /meta scope is the expensive half of the answer, so it is cached
   // and single-flighted PER PROJECT (not per project|session): two panels on one
   // project must pay for ONE hot-set read sequence. The window is short enough
   // that a new session or a liveness change is never hidden for long.
+  //
+  // T-289: the base is cached when ITS build completes, but the answer that used
+  // it also pays one BOUNDED host-tree read after that; the window must therefore
+  // outlive that tail, or two consecutive polls would always rebuild the base
+  // (T-287: a 17 s tail against a 10 s window made every sequential request a
+  // miss). Never shorter than one bounded tail plus a poll interval.
   const SCOPE_TTL_MS = (() => {
     const raw = Number(process.env.GODOT_BRIDGE_SCOPE_TTL_MS)
-    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : META_CACHE_TTL_MS
+    if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+    return Math.max(META_CACHE_TTL_MS, agentTreeTimeoutMs + 5000)
   })()
   /** The default /meta working set: the current session plus the newest N. */
   const SCOPE_HOT_LIMIT = 20
@@ -613,8 +641,12 @@ export function createApi(ctx, options) {
     const cached = agentRowsCache.get(key)
     // T-210: a LIVENESS decision (handoff/takeover) reads fresh: a cached
     // "alive" row must never outlive the child it describes. Display-only
-    // callers (the agent tree pill) use the short window.
-    if (o.fresh !== true && cached !== undefined && at - cached.at < AGENT_ROWS_TTL_MS) {
+    // callers (the agent tree pill, the advisory /meta handoff) use the window.
+    //
+    // T-289: the window is separate for a FAILED read (it is not evidence, so it
+    // is retried on the old short cadence).
+    const cachedTtlMs = cached !== undefined && cached.failed === true ? AGENT_ROWS_ERROR_TTL_MS : AGENT_ROWS_TTL_MS
+    if (o.fresh !== true && cached !== undefined && at - cached.at < cachedTtlMs) {
       hostReads.agentListCached += 1
       return cached.rows
     }
@@ -625,15 +657,21 @@ export function createApi(ctx, options) {
     }
     hostReads.agentList += 1
     const promise = (async function () {
+      let list
       try {
         const rows = viaListFor === true ? await taskAgents.listFor(key) : await taskAgents.runtime.list()
-        const list = Array.isArray(rows) ? rows : []
-        agentRowsCache.set(key, { at: Date.now(), rows: list })
-        pruneBoundedCache(agentRowsCache, { ttlMs: AGENT_ROWS_TTL_MS, limit: 256 })
-        return list
+        list = Array.isArray(rows) ? rows : []
       } catch (error) {
+        // T-289: a FAILED read is remembered for the short window only. It is not
+        // evidence (and it is not a 45 s truth about the tree either): a later
+        // poll must be allowed to retry it.
+        agentRowsCache.set(key, { at: Date.now(), rows: [], failed: true })
+        pruneBoundedCache(agentRowsCache, { ttlMs: AGENT_ROWS_TTL_MS, limit: 256 })
         return []
       }
+      agentRowsCache.set(key, { at: Date.now(), rows: list })
+      pruneBoundedCache(agentRowsCache, { ttlMs: AGENT_ROWS_TTL_MS, limit: 256 })
+      return list
     })()
     agentRowsFlights.set(key, promise)
     try {
@@ -3684,6 +3722,22 @@ export function createApi(ctx, options) {
    * owners turned the metadata build into a serial chain of host round-trips.
    * The listings themselves are shared with the agent tree (agentRowsFor), so
    * the panel session is not read twice in one answer.
+   *
+   * T-289: the read is a WAIT, so the caller decides how much of it it can
+   * afford:
+   *
+   *   fresh      read the host NOW (the default) — takeover evidence must never
+   *              act on an answer that outlived the child it describes. TAKEOVER
+   *              still uses this: the actions re-read the handoff fresh before
+   *              every write, so /meta can be cheap without weakening them.
+   *   no fresh   reuse the display window (agentRowsFor's cache). /meta uses
+   *              this: its handoff is advisory and degraded (partial) when it
+   *              cannot prove executor liveness.
+   *   timeoutMs  bound the whole round. On timeout the answer is
+   *              { timedOut: true } with an EMPTY map — "unknown", not "dead" —
+   *              and the caller must mark its answer partial. The underlying
+   *              host read is not cancelled (it still fills the cache when it
+   *              lands), so a slow host degrades the first poll, not every poll.
    */
   async function aliveIdsByRoot(board, options) {
     const o = options === undefined || options === null ? {} : options
@@ -3691,6 +3745,8 @@ export function createApi(ctx, options) {
     // so only its owner needs a live tree. Reading a tree per card owner on the
     // whole board is what made a long history look like a hang.
     const activeOnly = o.activeOnly === true
+    const fresh = o.fresh !== false
+    const timeoutMs = Number.isFinite(o.timeoutMs) ? Math.max(1, Math.floor(o.timeoutMs)) : null
     const roots = []
     for (const task of board !== null && board !== undefined && Array.isArray(board.tasks) ? board.tasks : []) {
       if (activeOnly === true && (task === null || task === undefined || HANDOFF_ACTIVE_STATUSES.indexOf(task.status) < 0)) continue
@@ -3699,10 +3755,16 @@ export function createApi(ctx, options) {
       roots.push(rootId)
     }
     const byRoot = new Map()
-    if (roots.length === 0) return byRoot
-    // Fresh reads: this feeds the handoff/takeover eligibility, which must never act
-    // on a cached liveness answer.
-    const lists = await Promise.all(roots.map((rootId) => agentRowsFor(rootId, { fresh: true })))
+    if (roots.length === 0) return { byRoot: byRoot, timedOut: false }
+    const readAll = () => Promise.all(roots.map((rootId) => agentRowsFor(rootId, { fresh: fresh })))
+    let lists = null
+    if (timeoutMs === null) {
+      lists = await readAll()
+    } else {
+      const bounded = await boundedAwait(readAll, timeoutMs)
+      if (bounded.timedOut === true) return { byRoot: byRoot, timedOut: true }
+      lists = Array.isArray(bounded.value) ? bounded.value : []
+    }
     for (let index = 0; index < roots.length; index += 1) {
       const rows = lists[index]
       if (!Array.isArray(rows)) {
@@ -3716,7 +3778,7 @@ export function createApi(ctx, options) {
       }
       byRoot.set(roots[index], ids)
     }
-    return byRoot
+    return { byRoot: byRoot, timedOut: false }
   }
 
   async function handoffOf(projectPath, board, sessionId, sessions) {
@@ -3731,7 +3793,11 @@ export function createApi(ctx, options) {
       board !== null && board !== undefined && board.handoff !== null && board.handoff !== undefined && board.handoff.sessions !== null && typeof board.handoff.sessions === 'object'
         ? board.handoff.sessions
         : {}
-    const aliveByRoot = await aliveIdsByRoot(board)
+    // T-289: TAKEOVER evidence. This path is the one that may move another
+    // session's cards, so it still reads the host tree FRESH and UNBOUNDED — the
+    // /meta caching above must never be a way to decide a takeover from stale
+    // rows. (The actions call this again before the write.)
+    const alive = await aliveIdsByRoot(board, { fresh: true })
     return buildHandoff({
       board: board,
       sessions: list,
@@ -3741,7 +3807,7 @@ export function createApi(ctx, options) {
       // T-210: one memoised DSH activity read per session per window, not one
       // uncached directory scan per participating session on every poll.
       sessionActiveAtOf: (id) => sessionActiveCached(id),
-      executorStatesOf: (task) => executorStatesOf(task, aliveByRoot.get(task !== null && task !== undefined ? task.ownerSession : null)),
+      executorStatesOf: (task) => executorStatesOf(task, alive.byRoot.get(task !== null && task !== undefined ? task.ownerSession : null)),
     })
   }
 
@@ -4055,6 +4121,12 @@ export function createApi(ctx, options) {
    * `handoff` keeps its full inventory: it also carries the owners of cards still
    * in progress, because a takeover must never judge one without evidence.
    *
+   * T-289: the inventory is unchanged, but the host tree that would prove a
+   * CLEARANCE is read through a display window and bounded by one budget — a
+   * history page does not read it at all. Past the bound, or off the hot page,
+   * the handoff answers `partial` with its eligibility UNEVALUATED, and the
+   * takeover action re-reads this fresh (unbounded) before it may write.
+   *
    * T-240: the host's ARCHIVED sessions shape the page, not the project's size.
    *   hot      archived sessions are NOT on it; the asking session stays pinned
    *            first even when it is archived;
@@ -4099,20 +4171,53 @@ export function createApi(ctx, options) {
     // Only cards still in progress can appear in the handoff inventory, so only
     // their owners are asked for a live executor tree (the pre-T-239 code read a
     // tree per CARD OWNER on the board, which is why a long history was slow).
-    const aliveByRoot = await aliveIdsByRoot(board, { activeOnly: true })
+    //
+    // T-289: this is the read that made /meta 17-20 s (T-287). It is NOT on the
+    // critical path any more:
+    //
+    //   history  no takeover decision lives on a history page, so it reads no
+    //            host tree at all — the page is index rows plus board records.
+    //   hot      the display window + ONE bounded round. A host that cannot
+    //            answer inside the bound answers a PARTIAL handoff (eligibility
+    //            unevaluated), never an error and never a guessed clearance: the
+    //            takeover action re-reads this fresh before it writes anything.
+    const historyView = request.mode === 'history'
+    let alive = { byRoot: null, timedOut: false }
+    if (historyView !== true) {
+      alive = await aliveIdsByRoot(board, { activeOnly: true, fresh: false, timeoutMs: agentTreeTimeoutMs })
+    }
     const decisions =
       board !== null && board !== undefined && board.handoff !== null && board.handoff !== undefined && board.handoff.sessions !== null && typeof board.handoff.sessions === 'object'
         ? board.handoff.sessions
         : {}
-    const handoff = buildHandoff({
+    const handoffBuilt = buildHandoff({
       board: board,
       sessions: evidenceRows,
       sessionId: panelSession,
       decisions: decisions,
       now: clock(),
       sessionActiveAtOf: (sessionId) => (liveness.has(sessionId) ? liveness.get(sessionId) : null),
-      executorStatesOf: (task) => executorStatesOf(task, aliveByRoot.get(cardOwnerSessionOf(task))),
+      // A read that did not happen (history) or did not finish (timeout) is
+      // UNKNOWN liveness, not dead executors: an empty/absent set only ever
+      // downgrades the answer to partial, it never asserts a clearance.
+      executorStatesOf:
+        alive.byRoot instanceof Map
+          ? (task) => executorStatesOf(task, alive.byRoot.get(cardOwnerSessionOf(task)))
+          : () => [],
     })
+    // Only an inventory WITH cards had a clearance to prove. A board with nothing
+    // in flight is not degraded by a read it never needed.
+    const unproven = (historyView === true || alive.timedOut === true) && handoffBuilt.required === true
+    const handoff = unproven
+      ? Object.assign({}, handoffBuilt, {
+          // What this answer could NOT prove. Eligibility stays unevaluated —
+          // the same contract the light first paint uses (T-210) — so a caller
+          // never reads a takeover clearance out of an unproven inventory.
+          partial: true,
+          eligibility: null,
+          degraded: historyView === true ? 'history-view' : 'agent-tree-timeout',
+        })
+      : handoffBuilt
     // The page is a pure slice of the ordering; the cursor is the sort KEY of the
     // last row (never an offset), so a session dropping out of the project can
     // never shift a page into repeating a row the caller already saw.
@@ -4811,7 +4916,12 @@ export function createApi(ctx, options) {
    * the card's own review/test deliveredTo records (/task detail) and, in
    * aggregate, from /meta?scope=history's agentHistory summary.
    */
-  async function agentTreeSnapshot(panelSession, board) {
+  async function agentTreeSnapshot(panelSession, board, options) {
+    const o = options === undefined || options === null ? {} : options
+    // T-289: /meta gives this segment a bound. A host catalog that cannot answer
+    // inside it answers UNAVAILABLE (with a named error) instead of holding the
+    // whole deferred half: the pill degrades, the cards never wait.
+    const timeoutMs = Number.isFinite(o.timeoutMs) ? Math.max(1, Math.floor(o.timeoutMs)) : null
     if (taskAgents === null || taskAgents.available !== true) {
       return { available: false, root: null, members: [], count: 0, agentTotal: 0, agentTruncated: false, activeOnly: true, error: 'agent runtime unavailable' }
     }
@@ -4841,7 +4951,21 @@ export function createApi(ctx, options) {
     try {
       // T-210: the SAME cached listing the handoff inventory reads; the panel
       // session's tree is therefore one host call per window, not one per answer.
-      const rows = await agentRowsFor(panelSession)
+      let rows = null
+      if (timeoutMs === null) {
+        rows = await agentRowsFor(panelSession)
+      } else {
+        const bounded = await boundedAwait(() => agentRowsFor(panelSession), timeoutMs)
+        if (bounded.timedOut === true) {
+          // Not "no agents": the tree could not be READ. The shape stays the
+          // active-only contract and names why, so a panel never renders a fake
+          // zero and a reader never mistakes it for an empty tree.
+          return { available: false, root: root, members: [], count: 0, agentTotal: 0, agentTruncated: false, activeOnly: true, error: 'agent-tree-timeout', partial: true }
+        }
+        // A bounded read that failed (not timed out) answers no rows; the caller
+        // still reports an available-but-empty tree exactly as before.
+        rows = Array.isArray(bounded.value) ? bounded.value : []
+      }
       const members = []
       // Every child the host reported. A diagnostic row describes an unreadable
       // subtree, not an agent, so it is neither a member nor counted.
@@ -4942,7 +5066,12 @@ export function createApi(ctx, options) {
           ? pagedProjectScopeOf(projectPath, board, panelSession, { scopeLimit: o.scopeLimit, refresh: o.refresh === true })
           : projectScopeOf(projectPath, board, panelSession, { resolveSessionProjects: resolveSessionProjects }),
       ),
-      guardedSegment(errors, segments, 'agentTree', DEFERRED_AGENT_TREE, () => agentTreeSnapshot(panelSession, board)),
+      // T-289: the /meta answer bounds the host tree it waits for (the same
+      // grammar as the /meta scope read); the FULL snapshot keeps the unbounded
+      // read, because /state is the takeover evidence path.
+      guardedSegment(errors, segments, 'agentTree', DEFERRED_AGENT_TREE, () =>
+        agentTreeSnapshot(panelSession, board, { timeoutMs: pagedScope === true ? agentTreeTimeoutMs : null }),
+      ),
       guardedSegment(errors, segments, 'worktreeSnapshot', DEFERRED_WORKTREES, () => worktreeSnapshot(projectPath, board)),
       guardedSegment(errors, segments, 'environmentSnapshot', null, () => environmentSnapshot(projectPath, now, board)),
       guardedSegment(errors, segments, 'roles', { config: null }, () => readRoleConfig({ fs: ctx.fs }, { projectPath: projectPath })),
@@ -5053,6 +5182,11 @@ export function createApi(ctx, options) {
    * nextCursor for the rest; `scope=history`/a cursor reads a lightweight page
    * instead of rebuilding anything. The scope itself is cached per PROJECT (see
    * scopeBaseFor), so two sessions on one project share one build.
+   *
+   * T-289: the host agent tree is never allowed to hold this answer. The one
+   * round a request may still wait for is bounded (agentTreeTimeoutMs); past it
+   * the segment degrades — handoff partial, agent tree unavailable — instead of
+   * blocking the poll, which is what T-287 measured at 17-20 s per request.
    */
   async function metadata(projectPath, options) {
     const opts = options === undefined || options === null ? {} : options
