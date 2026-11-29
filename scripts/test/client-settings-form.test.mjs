@@ -17,8 +17,7 @@ import {
   DECISION_MODES,
   DISPATCH_DEFAULTS,
   DISPATCH_LIMITS,
-  isDecisionDefaultOptionAllowed,
-  isDecisionEventFixedAsk,
+  decisionCatalogView,
   resolveDecisionPolicy,
 } from '../../plugin/task-center/schema.mjs'
 
@@ -99,6 +98,9 @@ const projectView = resolveDecisionPolicy({ 'dev-timeout': { timeoutSeconds: 400
 const policy = {
   version: 1,
   mode: 'effective',
+  // T-284: the server view ships its catalog; the panel renders THAT, without a
+  // client copy of the events or options.
+  catalog: decisionCatalogView(),
   defaults: defaults,
   global: globalView,
   project: projectView,
@@ -281,30 +283,30 @@ assert.ok(text.includes('decisionModeLabel') && text.includes('decisionDefaultLa
 assert.ok(text.includes('decisionTimeoutLabel') && text.includes('decisionLimitLabel') && text.includes('decisionAutoRecoverLabel'), 'the numeric columns exist')
 assert.ok(text.includes('decisionResetAll'), 'reset-all exists')
 
-// T-273: the event table is still a DEPRECATED client mirror of the server
-// catalog (the server does not ship its catalog in the decisionPolicy view yet),
-// so the test pins every structural property against the live schema export:
-// order, option ids, which options may be a default, which events are fixed to
-// ask, and the mode list. A drift here fails instead of shipping a divergent table.
-assert.ok(Array.isArray(main.form.decisionEvents), 'the component exposes its event catalog for the drift test')
-assert.equal(main.form.decisionEventsSource, 'deprecated-mirror:schema.mjs#DECISION_EVENT_CATALOG', 'the mirror is published with its deprecation marker')
-assert.deepEqual(main.form.decisionEvents.map((entry) => entry.key), DECISION_EVENT_CATALOG.map((entry) => entry.key), 'the panel lists every catalog event in order')
+// T-284: the panel NO LONGER holds an event/option table. The rows are built
+// from the server's decisionPolicy.catalog at render time — the SERVER's derived
+// rules (fixedMode, noDefault) and the SERVER's stable label keys — so these
+// assertions run against the catalog the server actually ships.
+assert.equal(main.form.decisionEvents, undefined, 'the component publishes no event mirror')
+assert.equal(main.form.decisionEventsSource, undefined, 'the deprecation marker is gone with the mirror')
+const formSource = readFileSync(new URL('../../client/src/views/settings-form.cjs', import.meta.url), 'utf8')
+assert.ok(!/decisionEvent_[a-z]/.test(formSource), 'the view hard-codes no per-event i18n key')
+assert.ok(!/decisionOpt_[a-z]/.test(formSource), 'the view hard-codes no per-option i18n key')
 assert.deepEqual(main.form.decisionModes, DECISION_MODES, 'the mode list is the server DECISION_MODES')
-for (const entry of DECISION_EVENT_CATALOG) {
-  const view = main.form.decisionEvents.filter((candidate) => candidate.key === entry.key)[0]
-  assert.deepEqual(view.options.map((option) => option.id), entry.options.map((option) => option.id), entry.key + ' keeps the server option ids')
-  for (const option of view.options) {
-    assert.equal(option.noDefault === true, !isDecisionDefaultOptionAllowed(entry.key, option.id), entry.key + '/' + option.id + ' keeps the server default-option rule')
-  }
-  assert.equal(view.fixedMode, isDecisionEventFixedAsk(entry.key) ? 'ask' : undefined, entry.key + ' keeps the server fixed-mode guard')
-  assert.ok(HEAD.includes('decisionEvent_' + entry.key.replace(/-/g, '_') + ':'), entry.key + ' has an i18n event label')
-  for (const option of entry.options) {
-    assert.ok(HEAD.includes('decisionOpt_' + entry.key.replace(/-/g, '_') + '_' + option.id.replace(/-/g, '_') + ':'), entry.key + '/' + option.id + ' has an i18n option label')
-  }
-}
+const serverCatalog = policy.catalog
+assert.ok(Array.isArray(serverCatalog) && serverCatalog.length === DECISION_EVENT_CATALOG.length, 'the fixture carries the real server catalog')
 const table = rows(tree)
-assert.equal(table.size, DECISION_EVENT_CATALOG.length, 'one row per event')
+assert.deepEqual([...table.keys()], serverCatalog.map((entry) => entry.key), 'the rows are exactly the catalog, in order')
 assert.ok(table.has('dev-timeout') && table.has('delete') && table.has('review-rounds-exhausted'), 'the named events are rows')
+for (const entry of serverCatalog) {
+  assert.ok(HEAD.includes(entry.labelKey + ':'), entry.key + ' has an i18n event label')
+  for (const option of entry.options) {
+    assert.ok(HEAD.includes(option.labelKey + ':'), entry.key + '/' + option.id + ' has an i18n option label')
+  }
+  // The row header is the catalog's label (the t() key resolves here to the
+  // server's aligned copy, since this stub dictionary only knows err_ keys).
+  assert.equal(find(table.get(entry.key), (node) => node.type === 'th').props.children, entry.label, entry.key + ' renders its catalog label')
+}
 
 // The fixed guards are shown, checked and disabled.
 const guards = find(tree, (node) => node.props && node.props['data-policy-guards'] === 'true')
@@ -324,6 +326,72 @@ const deleteMode = fieldOf(table.get('delete'), 'mode')
 assert.equal(deleteMode.props.value, 'ask')
 assert.equal(deleteMode.props.disabled, true, 'the delete mode cannot be switched away from ask')
 console.log('PASS  decision policy table, scopes and fixed guards are intact')
+
+// ── T-284: a NEW catalog event renders with no client change ───────────────
+{
+  const synthetic = {
+    key: 'future-event',
+    kind: 'event',
+    label: '未来事件',
+    labelKey: 'decisionEvent_future_event',
+    fixedMode: null,
+    defaults: { mode: 'ask', defaultOption: 'go', timeoutSeconds: 120, limit: null, autoRecover: null },
+    options: [
+      { id: 'go', label: '继续', labelKey: 'decisionOpt_future_event_go', danger: false, auto: true, noDefault: false },
+      { id: 'stop', label: '终止', labelKey: 'decisionOpt_future_event_stop', danger: true, auto: false, noDefault: true },
+    ],
+  }
+  const extended = Object.assign({}, policy, {
+    catalog: policy.catalog.concat([synthetic]),
+    defaults: Object.assign({}, defaults, { 'future-event': synthetic.defaults }),
+    global: Object.assign({}, globalView, { 'future-event': synthetic.defaults }),
+    project: Object.assign({}, projectView, { 'future-event': synthetic.defaults }),
+  })
+  const block = newForm()
+  const view = block.form(propsFor({ section: 'decisions', policy: extended }))
+  const extendedRows = rows(view)
+  assert.deepEqual([...extendedRows.keys()], extended.catalog.map((entry) => entry.key), 'the server-only event is a row, in catalog order')
+  const row = extendedRows.get('future-event')
+  assert.ok(row !== undefined && row !== null, 'an event the client has never heard of still renders')
+  assert.equal(find(row, (node) => node.type === 'th').props.children, '未来事件', 'its label is the server copy (no i18n key exists yet)')
+  const select = fieldOf(row, 'default')
+  const choices = (Array.isArray(select.props.children) ? select.props.children : [select.props.children]).filter(Boolean)
+  assert.deepEqual(choices.map((node) => node.props.value), ['go'], 'the server-derived noDefault hides the destructive option from the default list')
+  assert.deepEqual(choices.map((node) => node.props.children), ['继续'], 'the option label comes from the catalog')
+
+  // The catalog is the single source: a resolved row the catalog does not name is
+  // never rendered (and never saved) just because the policy view still has it.
+  const stale = Object.assign({}, extended, {
+    project: Object.assign({}, extended.project, { legacy: { mode: 'ask', defaultOption: 'x', timeoutSeconds: 1, limit: null, autoRecover: null } }),
+  })
+  const staleView = newForm().form(propsFor({ section: 'decisions', policy: stale }))
+  assert.equal(rows(staleView).has('legacy'), false, 'an event the catalog does not name is never fabricated')
+}
+console.log('PASS  T-284 the settings rows are the server catalog, including a new event')
+
+// ── T-284: an older server with no catalog degrades explicitly ─────────────
+{
+  const legacy = Object.assign({}, policy)
+  delete legacy.catalog
+  const block = newForm()
+  const view = block.form(propsFor({ section: 'decisions', policy: legacy }))
+  assert.equal(rows(view).size, 0, 'no catalog means no event rows')
+  const notice = find(view, (node) => node.props && node.props['data-policy-catalog'] === 'unsupported')
+  assert.ok(notice !== null && notice !== undefined, 'the page states that the server ships no catalog')
+  assert.equal(notice.props.children, 'decisionCatalogUnsupported', 'the statement is localized copy')
+  assert.equal(find(view, (node) => node.props && node.props['data-decision-policy-table'] === 'true'), null, 'no fabricated table')
+  assert.equal(find(view, (node) => node.props && node.props['data-policy-reset-all'] !== undefined).props.disabled, true, 'the inert reset-all is disabled')
+  posts.length = 0
+  const outcome = await block.form.actions.save()
+  assert.equal(outcome.ok, true, 'the page still saves the settings it does own')
+  assert.equal(posts.length, 1, 'no decision policy is posted')
+  assert.equal(posts[0].action, 'settings')
+  // A null policy (a snapshot from before the view existed) degrades the same way.
+  const nullView = block.form(propsFor({ section: 'decisions', policy: null }))
+  assert.equal(rows(nullView).size, 0, 'no policy snapshot means no rows')
+  assert.ok(find(nullView, (node) => node.props && node.props['data-policy-catalog'] === 'unsupported') !== null, 'the degradation is stated')
+}
+console.log('PASS  T-284 a server without the decision catalog degrades explicitly')
 
 // ── the values are the scope's resolved policy ─────────────────────────────
 assert.equal(fieldOf(table.get('dev-timeout'), 'timeout').props.value, '400', 'the project scope shows the effective timeout')
@@ -445,6 +513,7 @@ console.log('PASS  T-273 dispatch bounds come from the snapshot, not the panel')
   const partial = {
     version: 1,
     mode: 'effective',
+    catalog: decisionCatalogView(),
     defaults: Object.assign({}, defaults),
     global: Object.assign({}, globalView),
     project: Object.assign({}, projectView),
@@ -654,7 +723,7 @@ console.log('PASS  two mounted settings pages keep separate drafts and engine in
 console.log('PASS  the theme select applies immediately through its owner')
 
 // ── the new page copy exists in both locales ──────────────────────────────
-for (const key of ['settingsPageTitle', 'settingsNavGeneral', 'settingsNavDispatch', 'settingsNavRetry', 'settingsNavDecisions', 'settingsNavEngine', 'settingsUnbound', 'settingsUnboundHint', 'settingsSaved', 'settingsEngineLabel', 'settingsEngineHint', 'settingsEngineReset']) {
+for (const key of ['settingsPageTitle', 'settingsNavGeneral', 'settingsNavDispatch', 'settingsNavRetry', 'settingsNavDecisions', 'settingsNavEngine', 'settingsUnbound', 'settingsUnboundHint', 'settingsSaved', 'settingsEngineLabel', 'settingsEngineHint', 'settingsEngineReset', 'decisionCatalogUnsupported']) {
   const matches = [...HEAD.matchAll(new RegExp('^\\s*' + key + ':', 'gm'))]
   assert.equal(matches.length, 2, key + ' is present in both locales')
 }

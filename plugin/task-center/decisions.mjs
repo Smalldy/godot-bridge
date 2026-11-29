@@ -51,6 +51,7 @@ import {
   MAX_DECISION_TEXT,
   MAX_DECISION_TITLE,
   MAX_RESOLVED_DECISIONS,
+  decisionCatalogView,
   decisionEventOf,
   normaliseDecisionOptions,
   normaliseDecisionPolicyEvent,
@@ -559,6 +560,11 @@ async function readPolicyAt(io, options, targetPath, cwd) {
  * The panel-facing policy view: resolved values per scope (what each scope would
  * actually use), the SPARSE overrides (so "reset" can be enabled only where an
  * override exists), where the global file landed, and the fixed guards.
+ *
+ * T-284: it also carries CATALOG — the one event/option table the panel renders
+ * (schema.mjs DECISION_EVENT_CATALOG, with the label keys and the derived
+ * default-option rule). The client keeps no mirror of it: an event exists in the
+ * settings page because this list names it, never because the panel knows it.
  */
 export function decisionPolicyView(read) {
   const globalEvents = read !== null && read !== undefined && read.global !== undefined && read.global !== null ? read.global.events : {}
@@ -571,6 +577,8 @@ export function decisionPolicyView(read) {
   return {
     version: DECISION_POLICY_VERSION,
     mode: 'effective',
+    // T-284: the ONE catalog (the client renders 关键决策 from it, not from a copy).
+    catalog: decisionCatalogView(),
     // The built-in defaults: the global scope's "reset" target.
     defaults: resolveDecisionPolicy({}, {}),
     // Resolved at the global scope (built-in + global overrides).

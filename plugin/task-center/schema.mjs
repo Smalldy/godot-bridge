@@ -1613,6 +1613,57 @@ export function isDecisionDefaultOptionAllowed(eventKey, optionId) {
 }
 
 /**
+ * T-284 — the panel's label key for one catalog event. STABLE by contract: the
+ * panel renders the key with t(), so a new event needs only a catalog entry here
+ * and one copy line per locale; the client carries no event table of its own.
+ */
+export function decisionEventLabelKey(eventKey) {
+  return 'decisionEvent_' + String(eventKey).replace(/[^A-Za-z0-9]+/g, '_')
+}
+
+/** T-284 — the panel's label key for one catalog option of one event. */
+export function decisionOptionLabelKey(eventKey, optionId) {
+  return 'decisionOpt_' + String(eventKey).replace(/[^A-Za-z0-9]+/g, '_') + '_' + String(optionId).replace(/[^A-Za-z0-9]+/g, '_')
+}
+
+/**
+ * T-284 — the ONE catalog the panel renders, shipped on decisionPolicy.catalog.
+ *
+ * The client's 关键决策 table is built from this list: it holds no event or
+ * option copy, so this table stays the only place an event, an option or a
+ * default-option rule is declared. Every rule is DERIVED here rather than
+ * restated:
+ *   - event:  key / kind / label / labelKey / fixedMode / defaults / options
+ *   - option: id / label / labelKey / danger / auto / noDefault
+ * fixedMode is non-null for the fixed-ask guard (the mode select is disabled);
+ * noDefault is isDecisionDefaultOptionAllowed (a destructive or never-auto
+ * option may not be a policy default); defaults is the built-in policy with the
+ * fixed guards applied. label is the aligned copy, labelKey its panel key.
+ */
+export function decisionCatalogView() {
+  return DECISION_EVENT_CATALOG.map(function (entry) {
+    return {
+      key: entry.key,
+      kind: entry.kind,
+      label: entry.label,
+      labelKey: decisionEventLabelKey(entry.key),
+      fixedMode: isDecisionEventFixedAsk(entry.key) === true ? 'ask' : null,
+      defaults: defaultDecisionEventPolicy(entry.key),
+      options: entry.options.map(function (option) {
+        return {
+          id: option.id,
+          label: option.label,
+          labelKey: decisionOptionLabelKey(entry.key, option.id),
+          danger: option.danger === true,
+          auto: option.auto !== false,
+          noDefault: isDecisionDefaultOptionAllowed(entry.key, option.id) !== true,
+        }
+      }),
+    }
+  })
+}
+
+/**
  * Validate ONE event's policy patch. Only the fields present are returned, so a
  * project override can change a single field and inherit the rest.
  *

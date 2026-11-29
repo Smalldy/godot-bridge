@@ -23,6 +23,7 @@ import {
   decisionPolicyPath,
   decisionPolicyView,
   decisionsPath,
+  fallbackDecisionPolicyView,
   globalDecisionPolicyPath,
   workspaceGlobalDecisionPolicyPath,
 } from '../../plugin/task-center/decisions.mjs'
@@ -34,6 +35,11 @@ import {
   DECISION_EVENT_CATALOG,
   DECISION_FIXED_GUARDS,
   MAX_RESOLVED_DECISIONS,
+  decisionCatalogView,
+  decisionEventLabelKey,
+  decisionOptionLabelKey,
+  defaultDecisionEventPolicy,
+  isDecisionDefaultOptionAllowed,
   normaliseDecisionPolicyEvent,
   resolveDecisionPolicy,
 } from '../../plugin/task-center/schema.mjs'
@@ -637,6 +643,94 @@ async function patchTaskRow(rig, id, mutate) {
   check('T-198 a destructive default option is refused', deleteMode.ok === false && deleteMode.code === 'invalid-policy-option', JSON.stringify(deleteMode))
   const forced = normaliseDecisionPolicyEvent('delete', { mode: 'notify' })
   check('T-198 the delete event can never leave ask', forced.ok === true && forced.patch.mode === 'ask', JSON.stringify(forced))
+}
+
+// ── T-284: the panel catalog is the SAME table, shipped by the server ───────
+{
+  const view = fallbackDecisionPolicyView('unreadable', 'modelled server without a readable policy')
+  const catalog = view.catalog
+  check(
+    'T-284 decisionPolicy carries the event catalog',
+    Array.isArray(catalog) && catalog.length === DECISION_EVENT_CATALOG.length,
+    JSON.stringify(Array.isArray(catalog) ? catalog.length : null),
+  )
+  check(
+    'T-284 the catalog is the schema table, in the packet order',
+    Array.isArray(catalog) &&
+      catalog.length === DECISION_EVENT_CATALOG.length &&
+      catalog.every((entry, index) => entry.key === DECISION_EVENT_CATALOG[index].key && entry.kind === DECISION_EVENT_CATALOG[index].kind && entry.label === DECISION_EVENT_CATALOG[index].label),
+    JSON.stringify(Array.isArray(catalog) ? catalog.map((entry) => entry.key + '/' + entry.kind).join(',') : null),
+  )
+  check(
+    'T-284 every event carries its stable label key and its aligned copy',
+    catalog.every(
+      (entry) =>
+        entry.labelKey === decisionEventLabelKey(entry.key) &&
+        entry.labelKey === 'decisionEvent_' + entry.key.replace(/-/g, '_') &&
+        typeof entry.label === 'string' &&
+        entry.label.length > 0,
+    ),
+    JSON.stringify(catalog.map((entry) => entry.labelKey)),
+  )
+  check(
+    'T-284 the catalog defaults are the built-in policy (fixed guards applied)',
+    catalog.every((entry) => JSON.stringify(entry.defaults) === JSON.stringify(defaultDecisionEventPolicy(entry.key))),
+    JSON.stringify(catalog.map((entry) => entry.defaults.mode).join(',')),
+  )
+  check(
+    'T-284 the option rows carry the DERIVED default-option rule, never a copy',
+    catalog.every((entry) =>
+      entry.options.every(
+        (option) =>
+          option.noDefault === (isDecisionDefaultOptionAllowed(entry.key, option.id) !== true) &&
+          option.labelKey === decisionOptionLabelKey(entry.key, option.id) &&
+          typeof option.danger === 'boolean' &&
+          typeof option.auto === 'boolean' &&
+          (option.noDefault !== true || option.danger === true || option.auto === false),
+      ),
+    ),
+    JSON.stringify(catalog.map((entry) => entry.options.filter((option) => option.noDefault).map((option) => entry.key + '/' + option.id)).flat()),
+  )
+  check(
+    'T-284 the option ids are the schema ids and a destructive option is danger + never-auto',
+    catalog.every((entry) => entry.options.map((option) => option.id).join(',') === DECISION_EVENT_CATALOG.filter((candidate) => candidate.key === entry.key)[0].options.map((option) => option.id).join(',')) &&
+      catalog.filter((entry) => entry.key === 'dev-timeout')[0].options.filter((option) => option.id === 'retry-dev')[0].danger === true &&
+      catalog.filter((entry) => entry.key === 'dev-timeout')[0].options.filter((option) => option.id === 'retry-dev')[0].auto === false,
+    JSON.stringify(catalog.filter((entry) => entry.key === 'dev-timeout')[0].options),
+  )
+  check(
+    'T-284 only the fixed-ask delete event is pinned to ask',
+    catalog.filter((entry) => entry.key === 'delete')[0].fixedMode === 'ask' &&
+      catalog.filter((entry) => entry.fixedMode === 'ask').length === 1 &&
+      catalog.filter((entry) => entry.key !== 'delete').every((entry) => entry.fixedMode === null),
+    JSON.stringify(catalog.filter((entry) => entry.fixedMode !== null).map((entry) => entry.key)),
+  )
+  // A view is assembled per request: mutating it can never rewrite the frozen
+  // schema table (one source, many copies).
+  const mutable = decisionCatalogView()
+  mutable[0].options.length = 0
+  mutable[0].defaults.timeoutSeconds = 7
+  check(
+    'T-284 the shipped catalog is a copy of the frozen schema table',
+    DECISION_EVENT_CATALOG[0].options.length === 2 && DECISION_EVENT_CATALOG[0].defaults.timeoutSeconds === 120,
+    JSON.stringify({ options: DECISION_EVENT_CATALOG[0].options.length, timeout: DECISION_EVENT_CATALOG[0].defaults.timeoutSeconds }),
+  )
+  const rig = freshRig()
+  const live = decisionPolicyView(await rig.api.decisions.readPolicy(PROJECT))
+  check(
+    'T-284 the live policy view ships the same catalog',
+    JSON.stringify(live.catalog) === JSON.stringify(decisionCatalogView()),
+    JSON.stringify(live.catalog.length),
+  )
+  const snapshot = await rig.api.snapshot(PROJECT, { full: false })
+  check(
+    'T-284 the panel snapshot carries the catalog, so the client needs no mirror',
+    snapshot.decisionPolicy !== null &&
+      Array.isArray(snapshot.decisionPolicy.catalog) &&
+      snapshot.decisionPolicy.catalog.length === DECISION_EVENT_CATALOG.length &&
+      snapshot.decisionPolicy.catalog[0].key === DECISION_EVENT_CATALOG[0].key,
+    JSON.stringify(snapshot.decisionPolicy === null ? null : snapshot.decisionPolicy.catalog.length),
+  )
 }
 
 // ── T-198: persistence, scope fallback, reset, validation ──────────────────

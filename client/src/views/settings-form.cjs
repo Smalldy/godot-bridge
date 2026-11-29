@@ -43,15 +43,14 @@
  *   - the done-card archive section (settings page) does the same with
  *     archive.mjs's view.
  *
- * T-273 — DEPRECATED MIRROR. The event list below is still a hand-written copy
- * of plugin/task-center/schema.mjs DECISION_EVENT_CATALOG. The single-source
- * plan is to ship that catalog with the server's decisionPolicy view
- * (decisions.mjs decisionPolicyView), then build the rows from it and keep only
- * the i18n label keys here. That snapshot field does not exist yet and
- * decisions.mjs is outside this card's change scope, so the mirror stays — and
- * client-settings-form.test.mjs compares it with the live schema export (event
- * order, option ids, which options may be a default, which events are fixed to
- * ask) so it cannot drift silently. Do not add a second copy anywhere else.
+ * T-284 — the event catalog is the SERVER's. This module holds no event or
+ * option list: the rows come from snapshot.decisionPolicy.catalog, which
+ * decisions.mjs builds from schema.mjs DECISION_EVENT_CATALOG (key, kind,
+ * label/labelKey, fixedMode, defaults, and options with the derived noDefault
+ * rule). An event therefore exists on this page because the server named it;
+ * the only copy kept here is the t() lookup of the label keys the server sends.
+ * A host that ships no catalog (an older server) renders an explicit notice
+ * instead of rows and never fabricates the table. Do not add a copy anywhere.
  */
 function createSettingsForm(deps) {
 	const React = deps.React
@@ -66,127 +65,53 @@ function createSettingsForm(deps) {
 	// and no other module may carry another copy.
 	const DECISION_MODES = ['ask', 'notify', 'silent']
 
-	// One entry per host event, in the aligned copy order (packet §5).
-	const DECISION_EVENT_VIEWS = [
-		{ key: 'create', labelKey: 'decisionEvent_create', options: [{ id: 'create', labelKey: 'decisionOpt_create_create' }, { id: 'cancel', labelKey: 'decisionOpt_create_cancel' }] },
-		{
-			key: 'dispatch',
-			labelKey: 'decisionEvent_dispatch',
-			options: [
-				{ id: 'approve', labelKey: 'decisionOpt_dispatch_approve' },
-				{ id: 'hold', labelKey: 'decisionOpt_dispatch_hold' },
-				{ id: 'withdraw', labelKey: 'decisionOpt_dispatch_withdraw' },
-			],
-		},
-		{
-			key: 'dev-timeout',
-			labelKey: 'decisionEvent_dev_timeout',
-			options: [
-				{ id: 'continue', labelKey: 'decisionOpt_dev_timeout_continue' },
-				// Destructive options are NEVER a policy default (the server refuses
-				// them); the row still shows them so the option list mirrors the modal.
-				{ id: 'retry-dev', labelKey: 'decisionOpt_dev_timeout_retry_dev', noDefault: true },
-				{ id: 'cancel', labelKey: 'decisionOpt_dev_timeout_cancel' },
-				{ id: 'cancel-tree', labelKey: 'decisionOpt_dev_timeout_cancel_tree', noDefault: true },
-			],
-		},
-		{
-			key: 'review-timeout',
-			labelKey: 'decisionEvent_review_timeout',
-			options: [
-				{ id: 'continue', labelKey: 'decisionOpt_review_timeout_continue' },
-				{ id: 'replace', labelKey: 'decisionOpt_review_timeout_replace' },
-				{ id: 'block', labelKey: 'decisionOpt_review_timeout_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_review_timeout_cancel' },
-			],
-		},
-		{
-			key: 'test-timeout',
-			labelKey: 'decisionEvent_test_timeout',
-			options: [
-				{ id: 'continue', labelKey: 'decisionOpt_test_timeout_continue' },
-				{ id: 'replace', labelKey: 'decisionOpt_test_timeout_replace' },
-				{ id: 'block', labelKey: 'decisionOpt_test_timeout_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_test_timeout_cancel' },
-			],
-		},
-		{
-			key: 'reopen',
-			labelKey: 'decisionEvent_reopen',
-			options: [
-				{ id: 'reopen', labelKey: 'decisionOpt_reopen_reopen' },
-				{ id: 'keep', labelKey: 'decisionOpt_reopen_keep' },
-			],
-		},
-		{
-			key: 'delete',
-			labelKey: 'decisionEvent_delete',
-			// The delete guard: the mode is fixed to ask (the server refuses to store
-			// anything else), so the select is disabled but still shows the truth.
-			fixedMode: 'ask',
-			options: [
-				{ id: 'keep', labelKey: 'decisionOpt_delete_keep' },
-				{ id: 'delete', labelKey: 'decisionOpt_delete_delete', noDefault: true },
-			],
-		},
-		{
-			key: 'cancel',
-			labelKey: 'decisionEvent_cancel',
-			options: [
-				{ id: 'return', labelKey: 'decisionOpt_cancel_return' },
-				{ id: 'confirm', labelKey: 'decisionOpt_cancel_confirm' },
-			],
-		},
-		{
-			key: 'host-verify-fail',
-			labelKey: 'decisionEvent_host_verify_fail',
-			options: [
-				{ id: 'return-dev', labelKey: 'decisionOpt_host_verify_fail_return_dev' },
-				{ id: 'block', labelKey: 'decisionOpt_host_verify_fail_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_host_verify_fail_cancel' },
-			],
-		},
-		{
-			key: 'merge-conflict',
-			labelKey: 'decisionEvent_merge_conflict',
-			options: [
-				{ id: 'return-dev', labelKey: 'decisionOpt_merge_conflict_return_dev' },
-				{ id: 'block', labelKey: 'decisionOpt_merge_conflict_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_merge_conflict_cancel' },
-			],
-		},
-		{
-			key: 'worker-lost',
-			labelKey: 'decisionEvent_worker_lost',
-			options: [
-				{ id: 'redispatch', labelKey: 'decisionOpt_worker_lost_redispatch' },
-				{ id: 'block', labelKey: 'decisionOpt_worker_lost_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_worker_lost_cancel' },
-			],
-		},
-		{
-			key: 'target-drift',
-			labelKey: 'decisionEvent_target_drift',
-			options: [
-				{ id: 'rebuild-retest', labelKey: 'decisionOpt_target_drift_rebuild_retest' },
-				{ id: 'block', labelKey: 'decisionOpt_target_drift_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_target_drift_cancel' },
-			],
-		},
-		{
-			key: 'review-rounds-exhausted',
-			labelKey: 'decisionEvent_review_rounds_exhausted',
-			options: [
-				{ id: 'block', labelKey: 'decisionOpt_review_rounds_exhausted_block' },
-				{ id: 'cancel', labelKey: 'decisionOpt_review_rounds_exhausted_cancel' },
-			],
-		},
-	]
-
 	const SECTION_KEYS = ['general', 'dispatch', 'retry', 'decisions', 'engine']
 
 	function isRecord(value) {
 		return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+	}
+
+	/**
+	 * T-284: the policy rows, built ONLY from the server's catalog
+	 * (snapshot.decisionPolicy.catalog). An older host that ships no catalog
+	 * yields an empty list and the page states that instead of inventing a
+	 * table; an entry without a usable key is skipped rather than rendered
+	 * half-known. Unknown event/option ids never reach this list, so they can
+	 * neither crash the page nor be saved as if they were known.
+	 */
+	function policyCatalog(policy) {
+		const source = policy !== null && policy !== undefined && Array.isArray(policy.catalog) ? policy.catalog : []
+		const views = []
+		for (const entry of source) {
+			if (!isRecord(entry) || typeof entry.key !== 'string' || entry.key === '') continue
+			const options = []
+			for (const option of Array.isArray(entry.options) ? entry.options : []) {
+				if (!isRecord(option) || typeof option.id !== 'string' || option.id === '') continue
+				options.push({
+					id: option.id,
+					labelKey: typeof option.labelKey === 'string' && option.labelKey !== '' ? option.labelKey : null,
+					label: typeof option.label === 'string' && option.label !== '' ? option.label : option.id,
+					noDefault: option.noDefault === true,
+				})
+			}
+			views.push({
+				key: entry.key,
+				labelKey: typeof entry.labelKey === 'string' && entry.labelKey !== '' ? entry.labelKey : null,
+				label: typeof entry.label === 'string' && entry.label !== '' ? entry.label : entry.key,
+				fixedMode: typeof entry.fixedMode === 'string' && entry.fixedMode !== '' ? entry.fixedMode : null,
+				options: options,
+			})
+		}
+		return views
+	}
+
+	/** One catalog label: the server's i18n key first, its aligned text second. */
+	function catalogLabelOf(t, entry) {
+		if (entry.labelKey !== null) {
+			const localized = t(entry.labelKey)
+			if (typeof localized === 'string' && localized !== '' && localized !== entry.labelKey) return localized
+		}
+		return entry.label
 	}
 
 	/** A whole number from the server, or null when the host sent none. */
@@ -248,20 +173,24 @@ function createSettingsForm(deps) {
 		}
 	}
 
-	function policySignature(policy) {
-		if (policy === null || policy === undefined || typeof policy !== 'object') return 'none'
-		return JSON.stringify({ global: policy.overrides === undefined ? null : policy.overrides.global, project: policy.overrides === undefined ? null : policy.overrides.project })
+	// T-284: the catalog's event keys are part of the signature, so a host that
+	// starts (or stops) shipping the catalog re-seeds the drafts for exactly the
+	// rows it now renders instead of leaving unknown ones behind.
+	function policySignature(policy, catalog) {
+		const keys = catalog.map(function (view) { return view.key }).join(',')
+		if (policy === null || policy === undefined || typeof policy !== 'object') return 'none|' + keys
+		return keys + '|' + JSON.stringify({ global: policy.overrides === undefined ? null : policy.overrides.global, project: policy.overrides === undefined ? null : policy.overrides.project })
 	}
 
-	function ensureState(state, policy) {
-		const signature = policySignature(policy)
+	function ensureState(state, policy, catalog) {
+		const signature = policySignature(policy, catalog)
 		if (state.signature === signature && state.drafts.project !== null) return
 		state.signature = signature
 		state.drafts = { global: {}, project: {} }
 		state.baseline = { global: {}, project: {} }
 		state.resets = { global: {}, project: {} }
 		for (const scope of ['global', 'project']) {
-			for (const view of DECISION_EVENT_VIEWS) {
+			for (const view of catalog) {
 				const copy = rowCopy(rowOf(policy, scope, view.key))
 				state.drafts[scope][view.key] = copy
 				state.baseline[scope][view.key] = Object.assign({}, copy)
@@ -453,6 +382,8 @@ function createSettingsForm(deps) {
 		const t = props.t
 		const dispatch = props.dispatch !== null && props.dispatch !== undefined ? props.dispatch : {}
 		const policy = props.policy !== null && props.policy !== undefined ? props.policy : null
+		// T-284: every decision row below comes from this list, never from a local copy.
+		const catalog = policyCatalog(policy)
 		const theme = props.theme === 'console' ? 'console' : 'dsh'
 		const concurrent = React.useRef(null)
 		const attempts = React.useRef(null)
@@ -475,7 +406,7 @@ function createSettingsForm(deps) {
 				policyStates.delete(instanceId)
 			}
 		}, [instanceId])
-		ensureState(state, policy)
+		ensureState(state, policy, catalog)
 		const scope = state.scope
 
 		function rerender() {
@@ -512,7 +443,7 @@ function createSettingsForm(deps) {
 		}
 
 		function resetAll() {
-			for (const view of DECISION_EVENT_VIEWS) resetEvent(state.scope, view.key)
+			for (const view of catalog) resetEvent(state.scope, view.key)
 		}
 
 		function setScope(next) {
@@ -524,7 +455,7 @@ function createSettingsForm(deps) {
 		function policyChanges() {
 			const current = state.scope
 			const events = {}
-			for (const view of DECISION_EVENT_VIEWS) {
+			for (const view of catalog) {
 				const draft = state.drafts[current][view.key]
 				const resetSnapshot = state.resets[current][view.key]
 				const base = resetSnapshot === undefined ? state.baseline[current][view.key] : resetSnapshot
@@ -672,12 +603,13 @@ function createSettingsForm(deps) {
 
 		function eventRow(view) {
 			const draft = state.drafts[scope][view.key]
-			const fixed = view.fixedMode !== undefined
+			// T-284: the server's fixed-ask guard rides on the catalog entry.
+			const fixed = view.fixedMode !== null
 			const resetDisabled = unbound === true || (overridesOf(scope, view.key) !== true && state.resets[scope][view.key] === undefined)
 			return h(
 				'tr',
 				{ key: view.key, 'data-policy-event': view.key },
-				h('th', { scope: 'row' }, t(view.labelKey)),
+				h('th', { scope: 'row' }, catalogLabelOf(t, view)),
 				h('td', null, fieldInput(view, 'mode', {
 					kind: 'select',
 					name: 'mode',
@@ -690,11 +622,16 @@ function createSettingsForm(deps) {
 					name: 'default',
 					disabled: unbound === true,
 					choices: (function () {
-						// Only a safe option can be a default. If the current value is not
-						// in that list (an older file) it is still shown, never blank.
+						// Only a safe option can be a default (the server derives noDefault). A
+						// stored value that the current catalog does not name is still shown —
+						// as its raw id — instead of blanking the select.
+						const current = draft.defaultOption === undefined || draft.defaultOption === null ? '' : String(draft.defaultOption)
 						const selectable = view.options.filter(function (option) { return option.noDefault !== true })
-						const shown = selectable.some(function (option) { return option.id === draft.defaultOption }) ? selectable : view.options
-						return shown.map(function (option) { return { value: option.id, label: t(option.labelKey) } })
+						const inSelectable = selectable.some(function (option) { return option.id === current })
+						const shown = inSelectable ? selectable : view.options
+						const choices = shown.map(function (option) { return { value: option.id, label: catalogLabelOf(t, option) } })
+						if (current !== '' && inSelectable !== true && shown.some(function (option) { return option.id === current }) !== true) choices.unshift({ value: current, label: current })
+						return choices
 					})(),
 				})),
 				h('td', null, fieldInput(view, 'timeoutSeconds', { name: 'timeout', min: 0, max: 86400, nullable: true, disabled: unbound === true })),
@@ -895,7 +832,7 @@ function createSettingsForm(deps) {
 					),
 					h(
 						'button',
-						{ type: 'button', className: 'gbt-btn', 'data-policy-reset-all': scope, disabled: unbound === true, onClick: resetAll },
+						{ type: 'button', className: 'gbt-btn', 'data-policy-reset-all': scope, disabled: unbound === true || catalog.length === 0, onClick: resetAll },
 						t('decisionResetAll'),
 					),
 				),
@@ -908,26 +845,30 @@ function createSettingsForm(deps) {
 							policyErrors.map(function (entry) { return String(entry.scope) + ': ' + String(entry.code) }).join(', '),
 						)
 					: null,
-				h('div', { className: 'gbt-tablewrap' }, h(
-					'table',
-					{ className: 'gbt-policytable', 'data-decision-policy-table': 'true' },
-					h(
-						'thead',
-						null,
-						h(
-							'tr',
-							null,
-							h('th', null, t('decisionEventColumn')),
-							h('th', null, t('decisionModeLabel')),
-							h('th', null, t('decisionDefaultLabel')),
-							h('th', null, t('decisionTimeoutLabel')),
-							h('th', null, t('decisionLimitLabel')),
-							h('th', null, t('decisionAutoRecoverLabel')),
-							h('th', null, ''),
-						),
-					),
-					h('tbody', null, DECISION_EVENT_VIEWS.map(eventRow)),
-				)),
+				// T-284: the table exists only when the server shipped its catalog. An
+				// older host gets one explicit statement — never a fabricated event list.
+				catalog.length === 0
+					? h('p', { className: 'gbt-settingsnote', 'data-policy-catalog': 'unsupported', role: 'status' }, t('decisionCatalogUnsupported'))
+					: h('div', { className: 'gbt-tablewrap' }, h(
+							'table',
+							{ className: 'gbt-policytable', 'data-decision-policy-table': 'true', 'data-policy-catalog': 'ready' },
+							h(
+								'thead',
+								null,
+								h(
+									'tr',
+									null,
+									h('th', null, t('decisionEventColumn')),
+									h('th', null, t('decisionModeLabel')),
+									h('th', null, t('decisionDefaultLabel')),
+									h('th', null, t('decisionTimeoutLabel')),
+									h('th', null, t('decisionLimitLabel')),
+									h('th', null, t('decisionAutoRecoverLabel')),
+									h('th', null, ''),
+								),
+							),
+							h('tbody', null, catalog.map(eventRow)),
+						)),
 				h(
 					'div',
 					{ 'data-policy-guards': 'true' },
@@ -978,16 +919,11 @@ function createSettingsForm(deps) {
 		)
 	}
 
-	// T-273: the catalog mirror is part of the component's contract ONLY so the
-	// drift test can compare it with the server's DECISION_EVENT_CATALOG. It is
-	// DEPRECATED (see the module header): the plan is to build these rows from the
-	// server's decisionPolicy.catalog and delete the mirror. Until then the test
-	// pins event order, option ids, which options may be a default, and which
-	// events are fixed to ask.
-	SettingsForm.decisionEvents = DECISION_EVENT_VIEWS
-	SettingsForm.decisionEventsSource = 'deprecated-mirror:schema.mjs#DECISION_EVENT_CATALOG'
-	// T-273: the mode enum is a second small mirror, held to the same policy — the
-	// drift test compares it with schema.mjs DECISION_MODES.
+	// T-284: there is no event/option mirror on this component — the rows come
+	// from the server's decisionPolicy.catalog at render time, so there is nothing
+	// to drift. The mode enum is still a small declared list (the server's
+	// DECISION_MODES) because the mode SELECT needs it; the drift test compares it
+	// with the server export.
 	SettingsForm.decisionModes = DECISION_MODES
 	// The page's footer drives this; the form keeps the input refs and drafts.
 	SettingsForm.actions = formActions
