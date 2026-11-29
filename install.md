@@ -81,8 +81,7 @@ Notes:
       config:
         godotPath: C:/path/to/Godot_v4.4-stable_win64.exe
     ```
-  - **DSH 0.1.6–0.1.x** — the legacy settings section (`godot-bridge:` in `$DSH_HOME/settings.yaml`, or that release's plugin-config page); the plugin still uses `settings.register` when that API exists and reports `persisted: 'settings'`.
-  - Migrating 0.1.x → 0.2.x: a `godot-bridge:` section in `settings.yaml` is **not** carried over, because DSH 0.2 imports leftover sections by plugin entry id and this plugin's row id is `tool-godot-bridge`. You do not have to re-enter it: when this runtime has no configured path, the plugin reads that section and writes the recorded value back through the same profile-patch path as the tool, so the engine build configured before the upgrade is used again. An already-configured value is never overwritten, and a recorded path that no longer exists on disk is ignored — that case keeps the `godot` on PATH fallback and logs a warning naming the dropped value.
+  - Upgrading from 0.1.x: a `godot-bridge:` section in `settings.yaml` is not migrated by entry id; if the row's `godotPath` is empty and the old file still exists, the plugin writes the recorded value back once through the same profile-patch path as the tool.
 - Port/host: hardcoded `127.0.0.1:9090` (matches the `McpInteractionServer` autoload default).
 - Headless scripts: the plugin locates them relative to the module (`import.meta.url`); pass an explicit `ops_script` / `validate_script` argument to override.
 
@@ -91,8 +90,6 @@ Notes:
 DSH renders a bundle's configuration section only when a browser half registers the keyed slot `plugins.bundle.config` under the bundle's package name (a row's own form would take the keyed slot `plugins.row.config` under `<package name>#<row id>`, which opens one level deeper and is the right choice once a bundle has several independently configurable rows). This bundle ships that half (`client/client.js`, declared through `dsh.client` in its manifest) and registers `godot-bridge`, so opening the **godot-bridge** card on the Plugins page shows the `Godot engine path` field between the description and the row list, with a **Save** and a **Reset to default** for a path this profile overrides.
 
 A save travels the same road as the rest of DSH's settings: it lands on the `tool-godot-bridge` row of this profile's `cordis.patch.yml`, which is exactly where `godot_set_engine_path` writes, so the field, that tool, and a hand-written `config:` block are three views of one value — and a change applies without a restart. Switching that row off withdraws the section with it, because the browser half belongs to that row.
-
-On DSH 0.1.6–0.1.x the slot exists but the runtime has no settings-form service to read the value through, so the browser half registers nothing there and the card keeps the behaviour described under [Config](#config) above (no GUI field, use the tool or `settings.yaml`).
 
 ## Maintenance
 

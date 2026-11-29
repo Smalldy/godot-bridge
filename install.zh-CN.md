@@ -81,8 +81,7 @@ dsh plugin --profile web remove godot-bridge
       config:
         godotPath: C:/path/to/Godot_v4.4-stable_win64.exe
     ```
-  - **DSH 0.1.6–0.1.x** —— 旧 settings 段（`$DSH_HOME/settings.yaml` 的 `godot-bridge:` 段，或该版本的插件配置页）；该 API 存在时插件仍走 `settings.register`，并返回 `persisted: 'settings'`。
-  - 0.1.x → 0.2.x 迁移：`settings.yaml` 里的 `godot-bridge:` 段**不会**被带过去，因为 DSH 0.2 按插件 entry id 导入遗留段，而本插件的行 id 是 `tool-godot-bridge`。但不需要你重新填写：当当前运行时没有配置路径时，插件会读取该段，并把其中的值经与工具相同的 profile-patch 写入路径写回，升级前配置的引擎构建即可继续使用。已配置的值永远不会被覆盖；记录在磁盘上已不存在的路径会被忽略——这种情况仍保留 PATH 上 `godot` 的兜底，并打印一条点名丢失值的告警。
+  - 从 0.1.x 升级：`settings.yaml` 里的 `godot-bridge:` 段不会按 entry id 迁移；如果该行的 `godotPath` 为空且旧文件仍存在，插件会通过与工具相同的 profile-patch 路径写回一次。
 - 端口/主机：写死 `127.0.0.1:9090`（与 `McpInteractionServer` autoload 默认一致）。
 - headless 脚本定位：插件按模块相对路径（`import.meta.url`）；传显式 `ops_script` / `validate_script` 参数可覆盖。
 
@@ -91,8 +90,6 @@ dsh plugin --profile web remove godot-bridge
 只有当某个**浏览器半侧**以**包名**为键注册 keyed slot `plugins.bundle.config` 时，DSH 才会渲染该组合包的配置区（某一**行**自己的表单则用 keyed slot `plugins.row.config`、以 `<包名>#<行 id>` 为键，位置更深一层；组合包有多个可独立配置的行时它才是正确选择）。本组合包自带该浏览器半侧（`client/client.js`，在 manifest 里由 `dsh.client` 声明）并注册 `godot-bridge`，因此在插件页打开 **godot-bridge** 卡片时，`Godot 可执行文件路径` 字段就出现在描述与行列表之间，带**保存**与针对本 profile 覆盖值的**恢复默认**。
 
 保存走的是 DSH 设置的同一条路：落到本 profile `cordis.patch.yml` 的 `tool-godot-bridge` 行，也就是 `godot_set_engine_path` 写入的同一处。所以该字段、那个工具、以及手写的 `config:` 块是同一个值的三种视角，改动立即生效、无需重启。关闭那一行时配置区随之消失——浏览器半侧属于那一行。
-
-在 DSH 0.1.6–0.1.x 上，该 slot 虽然存在，但运行时没有设置表单服务可读该值，因此浏览器半侧在那里不注册，卡片维持上文[配置](#配置)一节描述的行为（没有 GUI 字段，用工具或 `settings.yaml`）。
 
 ## 维护
 
