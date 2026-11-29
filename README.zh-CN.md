@@ -5,6 +5,25 @@
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![Listed on DSH Directory](https://dsh.directory/badges/listed.svg)](https://dsh.directory/plugins/smalldy/godot-bridge)
 
+## 这是什么
+
+GodotBridge 是一个原生 **DeepSeek Harness (DSH)** 插件，用于 AI 辅助游戏开发。它包含两个组件：
+
+- **GodotBridge** 通过游戏内置的 TCP 交互服务器连接运行中的 **Godot 4.x** 游戏，让 Agent 查看当前画面、操作游戏并验证改动；同时也能创建和修改项目里的脚本、场景、资源、设置，并执行 headless 导出等操作。
+- **任务中心** 基于 DSH 原生的智能体团队能力，把需求对齐、代码开发、独立评审、独立测试和合并串成一条流水线。每张任务卡在自己的 git worktree 中执行，按依赖排队，并用文件锁隔离写入；不相关的任务可以并行，不会互相覆盖。
+
+在对话中使用：
+
+```text
+/godot-bridge-task-center-init
+```
+
+激活任务中心后，可以直接和当前对话里的 Agent 对齐需求，创建“开发”或“调查”任务卡。任务完成后会经过独立评审和测试，再由宿主合并；如果 target 移动或出现合并冲突，会重建候选并重测，而不是合并过期结果。
+
+GodotBridge 已在 GitHub 开源，并已收录于 DSH 插件市场。任务中心本身也是在任务中心里持续迭代的。
+
+### 技术形态
+
 原生 **DeepSeek Harness (DSH)** 插件：通过游戏内置的 TCP 交互服务器，启动并操控运行中的 **Godot 4.x** 游戏——以原生 Agent 工具取代 [`godot-mcp`](https://github.com/tugcantopaloglu/godot-mcp) MCP 服务器。
 
 无需 MCP 协议、无需 Python 服务器、无需编辑器插件。游戏侧零改动：`McpInteractionServer`（`mcp_interaction_server.gd` autoload）本就在 `127.0.0.1:9090` 监听，采用换行分隔的 JSON 协议——godot-bridge 在 DSH host 内部原生使用同一种协议。
@@ -13,7 +32,7 @@
 
 | 工具 | 取代 (godot-mcp) | 用途 |
 | --- | --- | --- |
-| `godot_run_project` | `run_project` | 以调试模式启动项目（`godot -d --path …`），等待 9090 就绪 |
+| `godot_run_project` | `run_project` | 启动项目（默认**不带**本地调试器，`eval` 可直接用；`debug:true` 为诊断模式），等待 9090 就绪 |
 | `godot_stop_project` | `stop_project` | 终止游戏进程（tree-scoped kill） |
 | `godot_get_debug_output` | `get_debug_output` | 增量读取已启动进程的 stdout/stderr |
 | `godot_command` | 全部 `game_*`（约 105 个） | 发送任意交互服务器命令：`get_scene_tree`、`get_ui_elements`、`eval`、`get/set_property`、`call_method`、`click`、`key_press`、`screenshot`、`raycast`、`serialize_state`、`ui_*`…… |

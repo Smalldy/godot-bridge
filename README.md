@@ -5,6 +5,25 @@
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![Listed on DSH Directory](https://dsh.directory/badges/listed.svg)](https://dsh.directory/plugins/smalldy/godot-bridge)
 
+## What it is
+
+GodotBridge is a native **DeepSeek Harness (DSH)** plugin for AI-assisted game development. It ships as two components:
+
+- **GodotBridge** connects to a running **Godot 4.x** game through its in-game TCP server, so the agent can inspect the current frame, operate the game, and verify changes. It also creates and edits project scripts, scenes, resources, settings, and headless export operations.
+- **Task Center** builds on DSH's native agent teams and turns a request into a task pipeline: requirement alignment, implementation, independent review, independent testing, and merge. Each task runs in its own git worktree with dependency ordering and file locks, so unrelated tasks can run in parallel without overwriting each other.
+
+Activate the task center in chat with:
+
+```text
+/godot-bridge-task-center-init
+```
+
+Then align the requirement with the agent and create a development or investigation card. A completed card is reviewed and tested independently before the host merges it; if the target moves or a conflict appears, the candidate is rebuilt and retested instead of being merged stale.
+
+GodotBridge is open source on GitHub and listed in the DSH plugin market. The task center itself is developed through the task center.
+
+### Under the hood
+
 Native **DeepSeek Harness (DSH)** plugin that launches and drives a running **Godot 4.x** game through its in-game TCP interaction server — replacing the [`godot-mcp`](https://github.com/tugcantopaloglu/godot-mcp) MCP server with first-class agent tools.
 
 No MCP protocol, no Python server, no editor addon. The game side is untouched: `McpInteractionServer` (the `mcp_interaction_server.gd` autoload) already listens on `127.0.0.1:9090` and speaks newline-delimited JSON — godot-bridge speaks the same protocol natively from inside the DSH host.
