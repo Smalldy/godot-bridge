@@ -65,30 +65,42 @@ async function boardOf(rig) {
   check('the claim records the runtime Session id', String(claimed.assignee.session).indexOf('worker-') === 0, String(claimed.assignee.session))
   check('the worker was started with a brief that names its worktree', taskAgents.calls.some((call) => call.kind === 'startWorker' && String(call.text).indexOf('worktree') >= 0), JSON.stringify(taskAgents.calls))
   check('the attempt is recorded on the card', claimed.dispatch !== null && claimed.dispatch !== undefined && claimed.dispatch.targetId === claimed.assignee.session)
-  // T-279: dispatch.mjs stopped passing the compatibility trio explicitly; the
-  // claim's own defaults must still write the same record.
+  // T-283: the single-team compatibility trio is retired metadata. A claim must
+  // not write it any more, so the record carries none of its keys.
   check(
-    'T-279 the claim still records the default compatibility trio',
-    claimed.dispatch.ownerCompat === false && claimed.dispatch.compat === false && claimed.dispatch.compatDetail === null,
+    'T-283 the claim record carries none of the retired compatibility keys',
+    claimed.dispatch !== null &&
+      claimed.dispatch !== undefined &&
+      !('ownerCompat' in claimed.dispatch) &&
+      !('compat' in claimed.dispatch) &&
+      !('compatDetail' in claimed.dispatch),
     JSON.stringify(claimed.dispatch),
   )
 }
 
-// ── T-279: the compat WRITE is gone, the compat READ still keeps old values ──
+// ── T-283: a legacy compatibility record still loads, its keys are dropped ──
 {
   const rig = createRig({ taskAgents: createFakeTaskAgents() })
   const task = await createTask(rig, { title: 'legacy compat' })
-  // A pre-T-97 card on disk still carries the compatibility trio. Deleting the
-  // explicit false WRITE must not touch this READ/normalise path.
+  // A pre-T-97 card still carries the compatibility trio. Writing such a record
+  // must keep working, but the retired keys are no longer part of the record the
+  // board serves back to the panel.
   await patchTask(rig, task.id, (entry) => {
-    entry.dispatch = { status: 'sent', at: new Date(0).toISOString(), ownerCompat: true, compat: true, compatDetail: 'single-team legacy' }
+    entry.dispatch = { status: 'sent', at: new Date(0).toISOString(), target: 'w', ownerCompat: true, compat: true, compatDetail: 'single-team legacy' }
   })
   const snap = await boardOf(rig)
   const legacy = snap.tasks.filter((entry) => entry.id === task.id)[0]
   check(
-    'T-279 the read path preserves a legacy compat record',
-    legacy.dispatch !== null && legacy.dispatch !== undefined && legacy.dispatch.ownerCompat === true && legacy.dispatch.compat === true && legacy.dispatch.compatDetail === 'single-team legacy',
-    JSON.stringify(legacy.dispatch),
+    'T-283 a legacy compat record still loads without the retired keys',
+    legacy !== undefined &&
+      legacy.dispatch !== null &&
+      legacy.dispatch !== undefined &&
+      legacy.dispatch.status === 'sent' &&
+      legacy.dispatch.target === 'w' &&
+      !('ownerCompat' in legacy.dispatch) &&
+      !('compat' in legacy.dispatch) &&
+      !('compatDetail' in legacy.dispatch),
+    JSON.stringify(legacy === undefined ? null : legacy.dispatch),
   )
 }
 

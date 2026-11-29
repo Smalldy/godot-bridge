@@ -576,6 +576,59 @@ const MERGE = {
   )
 }
 
+// ── T-283: the retired dispatch compatibility trio is ignored on read ──────
+{
+  const fs = createFakeFs()
+  // Raw file text, exactly as a pre-T-97 board wrote it: the compatibility trio
+  // sits on disk and the read has to keep the card and the rest of its record.
+  seedBoard(
+    fs,
+    PROJECT,
+    JSON.stringify({
+      version: 2,
+      seq: 2,
+      tasks: [
+        {
+          id: 'T-1',
+          title: 'legacy compat',
+          status: 'pending',
+          dispatch: {
+            status: 'sent',
+            at: '2026-01-01T00:00:00.000Z',
+            target: 'worker',
+            targetId: 'session-w',
+            via: 'spawn',
+            error: null,
+            host: 'host-1',
+            lead: 'lead-1',
+            leadSession: 'session-l',
+            session: 'session-c',
+            project: PROJECT,
+            ownerCompat: true,
+            compat: true,
+            compatDetail: 'single-team legacy',
+            keep: false,
+          },
+          history: [],
+        },
+      ],
+    }),
+  )
+  const loaded = await read(fs)
+  const task = loaded.ok === true ? loaded.board.tasks[0] : null
+  const record = task === null || task === undefined ? null : task.dispatch
+  check(
+    'T-283 a legacy board carrying the compatibility trio still loads',
+    loaded.ok === true && task.id === 'T-1' && record !== null && record !== undefined && record.status === 'sent',
+    JSON.stringify(loaded.ok === true ? loaded.board.tasks[0] : loaded),
+  )
+  check(
+    'T-283 the normalised dispatch record no longer carries the retired keys',
+    record !== null && record !== undefined && !('ownerCompat' in record) && !('compat' in record) && !('compatDetail' in record),
+    JSON.stringify(record === null ? null : Object.keys(record)),
+  )
+}
+
 // ── role profiles: defaults, custom profiles, validation, persistence ─────
 {
   const fs = createFakeFs()
