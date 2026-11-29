@@ -96,7 +96,7 @@ For the detailed state machine, board schema, action API, role system and harnes
 
 ## Requirements
 
-- DeepSeek Harness (a session with a host runtime)
+- DeepSeek Harness Desktop or Web (a session with a host runtime); CLI-only sessions are not supported
 - A Godot 4.x project with the `McpInteractionServer` autoload registered. If your project does not have it yet, copy `plugin/mcp_interaction_server.gd` to the project root and register it as an autoload named `McpInteractionServer` (godot-mcp projects already have this). **`godot_run_project` also auto-installs it when missing** (copies the vendored file into `autoload/` and registers it in `project.godot`), so no manual setup is needed — and non-Godot projects are completely unaffected.
 - `node` on PATH
 - DSH Agent Teams services (worker / reviewer / tester provisioning). Without them, task cards stay pending and report the missing service explicitly.
@@ -104,25 +104,35 @@ For the detailed state machine, board schema, action API, role system and harnes
 
 ## Install
 
-**Recommended — one command** (requires the `dsh` CLI):
+GodotBridge is supported in **DSH Desktop** and **DSH Web**. It is not supported in CLI-only sessions.
+
+### Desktop
+
+Open the DSH plugin market, search for `godot-bridge`, install it, and restart DSH. No command line is needed.
+
+### DSH Web
+
+Add the bundle to the Web profile:
 
 ```sh
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-`dsh plugin` is a pnpm forwarder: it installs the package into the profile's `node_modules` and — because the package declares `dsh.bundle` (its `cordis.patch.yml` inserts the `tool-godot-bridge` row) — appends it to the profile's `dsh.profile.bundles` layer list. The `web` profile is the standard one the Web app already boots from, so this simply adds the tools to standard mode — **no new profile is created**. After a restart, the seventeen `godot_*` tools are available in every session on that profile. Listed in the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) community registry (topic: `dsh-plugin`).
+This is the **Web-profile command**, not a generic CLI install. `dsh plugin` is a pnpm forwarder: it installs the package into the profile's `node_modules` and — because the package declares `dsh.bundle` (its `cordis.patch.yml` inserts the `tool-godot-bridge` row) — appends it to the profile's `dsh.profile.bundles` layer list. The `web` profile is the standard one the Web app boots from, so this adds the tools to standard mode without creating a new profile. After a restart, the seventeen `godot_*` tools are available in every session on that profile. Listed in the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) community registry (topic: `dsh-plugin`).
 
-The same command installs a local checkout or tarball (`dsh plugin --profile web add ./path/to/godot-bridge`).
+On Web, the same command also installs a local checkout or tarball (`dsh plugin --profile web add ./path/to/godot-bridge`).
 
 > The plugin is a standard DSH bundle module: it imports `defineTool` from `@deepseek-ai/dsh-tools` and registers via `ctx.tools.register`. It must be installed through the bundle mechanism above. DSH supplies `@deepseek-ai/*` from its own installation through the launcher's runtime resolution: a package installed into the profile resolves them automatically, while a `link:`/symlinked checkout does so only for the names it declares in its own `peerDependencies` (godot-bridge ≥ 0.1.8 declares them — see [DSH 0.2+ compatibility](#dsh-02-compatibility-and-troubleshooting)). Do not copy the file into a user agent preset (`~/.dsh/.agent-presets/...`); that location is outside every resolution scope and cannot resolve `@deepseek-ai/dsh-tools`.
 
 ### Uninstall
 
-```sh
-dsh plugin --profile web remove godot-bridge
-```
+- **Desktop:** remove `godot-bridge` from the DSH plugin market.
+- **DSH Web:**
+  ```sh
+  dsh plugin --profile web remove godot-bridge
+  ```
 
-Removes the package and its `godot-bridge` bundle layer from the profile — after a restart the seventeen `godot_*` tools are gone from sessions on that profile. The standard `web` profile itself is untouched (this never creates or removes a profile). Stop any running game first with `godot_stop_project`; the plugin's unload cleanup also terminates a Godot child it started. Reinstall any time with the `add` command above.
+Removes the package and its `godot-bridge` bundle layer from the profile — after a restart the seventeen `godot_*` tools are gone from sessions on that profile. The standard `web` profile itself is untouched (this never creates or removes a profile). Stop any running game first with `godot_stop_project`; the plugin's unload cleanup also terminates a Godot child it started. Reinstall any time with the Web `add` command above, or from the Desktop market.
 
 ## DSH 0.2+ compatibility and troubleshooting
 

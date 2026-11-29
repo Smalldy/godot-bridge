@@ -314,7 +314,7 @@ branch task/T-103-2</code></pre>
     <div>
       <div class="kicker">Install</div>
       <h2>装进 DSH，重启，开始用</h2>
-      <p class="install-lede">godot-bridge 是标准 DSH bundle 模块。按你使用的 DSH 版本选择安装方式，装完重启。</p>
+      <p class="install-lede">godot-bridge 支持 DSH 网页版和桌面版；CLI-only 会话不支持。按你的版本选择安装方式，装完重启。</p>
       <div class="install-methods">
         <div class="install-method" data-method="desktop">
           <div class="method-head">
@@ -328,10 +328,10 @@ branch task/T-103-2</code></pre>
         </div>
         <div class="install-method" data-method="web">
           <div class="method-head">
-            <span class="method-badge">网页版 / CLI</span>
-            <span class="method-title">命令行安装</span>
+            <span class="method-badge">网页版</span>
+            <span class="method-title">Web profile 安装</span>
           </div>
-          <p class="method-copy">在终端把 bundle 加进 profile，然后重启 DSH。profile 名按你的实际环境替换。</p>
+          <p class="method-copy">在 DSH 网页版的 profile 中加入 bundle，然后重启 DSH。这是 Web profile 命令，不是通用 CLI 安装方式。</p>
           <div class="install-code">
             <code id="installCmd">dsh plugin --profile web add github:Smalldy/godot-bridge</code>
             <button class="copy" id="copyBtn" aria-label="复制安装命令">复制</button>

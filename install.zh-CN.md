@@ -19,19 +19,26 @@ cordis.patch.yml                  # bundle patch 层（插入两条 row：工具
 
 自 0.3.0 起，bundle 会插入**同一个包的两条 row**（`cordis.patch.yml`）：`tool-godot-bridge`（17 个 `godot_*` 工具）与 `task-center`（`godot-bridge/task-center`：`task_center` 工具 + 任务中心面板）。插件页卡片数跟随 bundle、组件数跟随 row，因此两条 row 落在同一张卡片上，同一个浏览器 bundle（`client/client.js`）承载两个界面。`task_center` 刻意不算 `godot_*` 工具，所以「17 个 `godot_*` 工具」始终准确。
 
-任务中心的**运行态都放在使用它的项目里**，从不放进包或 profile：`<项目>/.agents/tasks.json`（任务板）、`.agents/roles.json`（角色配置）、`.agents/test-harness.json`（harness 配置）。它们是工作状态——请把 `.agents/` 加进该项目的 `.gitignore`。任务板、角色、合并队列与 harness 流程见 [README → 任务中心](README.zh-CN.md#任务中心task-center) 与 [README → 隔离 DSH 测试 harness](README.zh-CN.md#隔离-dsh-测试-harness)；本页只讲安装与维护。
+任务中心的**运行态都放在使用它的项目里**，从不放进包或 profile：`<项目>/.agents/tasks.json`（任务板）、`.agents/roles.json`（角色配置）、`.agents/test-harness.json`（harness 配置）。它们是工作状态——请把 `.agents/` 加进该项目的 `.gitignore`。任务板、角色、合并队列与 harness 流程见[任务中心深入实现](docs/TASK-CENTER.zh-CN.md)与[深入实现](docs/INTERNALS.zh-CN.md)；本页只讲安装与维护。
 
 因为要 `import '@deepseek-ai/*'`，模块必须在加载时解析到 harness 依赖树。DSH 0.2 用 launcher 的 runtime resolution 取代了物理 fallback 层：装进 `$DSH_HOME/profiles/<name>/node_modules` 的 bundle 会自动被路由到安装版副本；而 `link:` 的 checkout——真实路径落在 profiles 树之外（Node 的 ESM loader 会先 realpath 再 import）——只有在插件自己的 `peerDependencies` 里声明了该包名时才会被路由。godot-bridge ≥ 0.1.8 声明了 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery`（均标 `peerDependenciesMeta.optional`，pnpm 不会去 registry 安装 harness 包）。改 manifest 时保留该声明——`npm run check` 会在缺失时失败。**不要**把文件复制进用户 agent 预设（`~/.dsh/.agent-presets/...`）：那里不在任何解析范围内，解析不到 `@deepseek-ai/dsh-tools`。
 
 ## 安装
 
-### 推荐：社区 bundle（`dsh plugin add`）
+### 桌面版
+
+打开 DSH 插件市场，搜索 `godot-bridge`，安装后重启 DSH。不需要命令行。
+
+### DSH 网页版
+
+把 bundle 加入 Web profile：
 
 ```sh
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-`dsh plugin` 是 pnpm 转发器：把包装进 profile，并因包内 `dsh.bundle` manifest 指向 `cordis.patch.yml`（插入按包名引用的 `tool-godot-bridge` 与 `task-center` 两条 row）而把 `godot-bridge` 追加进该 profile 的 `dsh.profile.bundles` 层列表。纯 ESM + 资产、无构建脚本，git 安装不需要 `allowBuilds` 豁免。重启后该 profile 的所有会话都有 17 个 `godot_*` 工具加 `task_center`，插件页也会出现任务中心面板。
+这是 Web profile 命令，不是通用 CLI 安装方式。`dsh plugin` 是 pnpm 转发器：把包装进 profile，并因包内 `dsh.bundle` manifest 指向 `cordis.patch.yml`（插入按包名引用的 `tool-godot-bridge` 与 `task-center` 两条 row）而把 `godot-bridge` 追加进该 profile 的 `dsh.profile.bundles` 层列表。纯 ESM + 资产、无构建脚本，git 安装不需要 `allowBuilds` 豁免。重启后该 profile 的会话都有 17 个 `godot_*` 工具加 `task_center`，插件页也会出现任务中心面板。
+
 
 同一命令也可安装本地 checkout 或 tarball：
 

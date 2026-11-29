@@ -97,7 +97,7 @@ task_center { action: "onboard" }
 
 ## 环境要求
 
-- DeepSeek Harness（带 host 运行时的会话）
+- DeepSeek Harness 桌面版或网页版（带 host 运行时的会话）；CLI-only 会话不支持
 - 注册了 `McpInteractionServer` autoload 的 Godot 4.x 项目。若项目还没有，把 `plugin/mcp_interaction_server.gd` 复制到项目根，并以 `McpInteractionServer` 命名注册为 autoload（godot-mcp 项目已具备）。**`godot_run_project` 也会在缺失时自动安装**（把随包文件复制进 `autoload/` 并在 `project.godot` 注册）——无需手动处理；非 Godot 项目完全不受影响。
 - `node` 在 PATH 中
 - DSH Agent Teams 服务（worker / reviewer / tester 的 provision 能力）。缺少时任务卡保持 pending，并明确报告缺少服务。
@@ -105,25 +105,35 @@ task_center { action: "onboard" }
 
 ## 安装
 
-**推荐——一条命令**（需要 `dsh` CLI）：
+GodotBridge 支持 **DSH 桌面版** 和 **DSH 网页版**；不支持 CLI-only 会话。
+
+### 桌面版
+
+打开 DSH 插件市场，搜索 `godot-bridge`，安装后重启 DSH。不需要命令行。
+
+### DSH 网页版
+
+把 bundle 加入 Web profile：
 
 ```sh
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-`dsh plugin` 是 pnpm 转发器：把包装进 profile 的 `node_modules`，并因包内声明 `dsh.bundle`（其 `cordis.patch.yml` 插入 `tool-godot-bridge` 行）而把它追加进该 profile 的 `dsh.profile.bundles` 层列表。`web` 就是 Web 应用启动所用的**标准 profile**——这条命令只是把工具加进标准模式，**不会新建任何 profile**。重启后该 profile 的所有会话都有 17 个 `godot_*` 工具。已收录于 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 社区清单（topic：`dsh-plugin`）。
+这是 **Web profile 命令**，不是通用 CLI 安装方式。`dsh plugin` 是 pnpm 转发器：把包装进 profile 的 `node_modules`，并因包内声明 `dsh.bundle`（其 `cordis.patch.yml` 插入 `tool-godot-bridge` 行）而把它追加进该 profile 的 `dsh.profile.bundles` 层列表。`web` 就是 Web 应用启动所用的标准 profile——这条命令把工具加进标准模式，不会新建 profile。重启后该 profile 的会话都有 17 个 `godot_*` 工具。已收录于 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 社区清单（topic：`dsh-plugin`）。
 
-同一命令也可安装本地 checkout 或 tarball（`dsh plugin --profile web add ./path/to/godot-bridge`）。
+在网页版上，这条命令也可安装本地 checkout 或 tarball（`dsh plugin --profile web add ./path/to/godot-bridge`）。
 
 > 插件是标准 DSH bundle 模块：`import { defineTool } from '@deepseek-ai/dsh-tools'` 并经 `ctx.tools.register` 注册。它必须通过上面的 bundle 机制安装。DSH 通过 launcher 的 runtime resolution 从自己的安装里提供 `@deepseek-ai/*`：装进 profile 的包会自动解析；而 `link:`/符号链接的 checkout 只有在插件自己的 `peerDependencies` 里声明了这些包名时才会被路由（godot-bridge ≥ 0.1.8 已声明——见 [DSH 0.2+ 兼容性与故障排查](#dsh-02-兼容性与故障排查)）。不要把文件复制进用户 agent 预设（`~/.dsh/.agent-presets/...`）；那个位置不在任何解析范围内，解析不到 `@deepseek-ai/dsh-tools`。
 
 ### 移除
 
-```sh
-dsh plugin --profile web remove godot-bridge
-```
+- **桌面版**：在 DSH 插件市场移除 `godot-bridge`。
+- **DSH 网页版**：
+  ```sh
+  dsh plugin --profile web remove godot-bridge
+  ```
 
-从 profile 中删除该包及其 `godot-bridge` bundle 层——重启后该 profile 的会话不再有 17 个 `godot_*` 工具。标准 `web` profile 本身不受影响（这条命令从不创建或删除 profile）。先 `godot_stop_project` 停掉运行中的游戏；插件卸载清理也会终止它启动的 Godot 子进程。任何时候可用上面的 `add` 命令重新安装。
+从 profile 中删除该包及其 `godot-bridge` bundle 层——重启后该 profile 的会话不再有 17 个 `godot_*` 工具。标准 `web` profile 本身不受影响（这条命令从不创建或删除 profile）。先 `godot_stop_project` 停掉运行中的游戏；插件卸载清理也会终止它启动的 Godot 子进程。任何时候可从桌面版插件市场重新安装，或在网页版用上面的 `add` 命令。
 
 ## DSH 0.2+ 兼容性与故障排查
 

@@ -19,19 +19,26 @@ The plugin is a standard DSH bundle module: it imports `defineTool` from `@deeps
 
 Since 0.3.0 the bundle inserts **two rows of the same package** (`cordis.patch.yml`): `tool-godot-bridge` (the seventeen `godot_*` tools) and `task-center` (`godot-bridge/task-center`: the `task_center` tool plus the task-center panel). Cards follow bundles and components follow rows, so both rows sit on one Plugins-page card, and one browser bundle (`client/client.js`) carries both surfaces. `task_center` is deliberately not a `godot_*` tool, so "seventeen `godot_*` tools" stays exact.
 
-The task center keeps its **runtime state inside the project** that uses it, never in the package or the profile: `<project>/.agents/tasks.json` (the board), `.agents/roles.json` (role profiles) and `.agents/test-harness.json` (harness configuration). They are working state — add `.agents/` to that project's `.gitignore`. For the board, roles, merge queue and harness flow see [README → Task Center](README.md#task-center) and [README → Isolated DSH test harness](README.md#isolated-dsh-test-harness); this page stays on install and maintenance.
+The task center keeps its **runtime state inside the project** that uses it, never in the package or the profile: `<project>/.agents/tasks.json` (the board), `.agents/roles.json` (role profiles) and `.agents/test-harness.json` (harness configuration). They are working state — add `.agents/` to that project's `.gitignore`. For the board, roles, merge queue and harness flow see [Task Center internals](docs/TASK-CENTER.md) and [Internals](docs/INTERNALS.md); this page stays on install and maintenance.
 
 Because it imports `@deepseek-ai/*`, the module must resolve the harness dependency tree at load time. DSH 0.2 does that with the launcher's runtime resolution instead of a physical fallback layer: a bundle installed into `$DSH_HOME/profiles/<name>/node_modules` is routed to the installation's copies automatically, while a `link:` checkout — whose real path lies outside the profiles tree, because Node's ESM loader resolves symlinks before importing — is routed only for names the plugin declares in its own `peerDependencies`. godot-bridge ≥ 0.1.8 declares `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery` (both `peerDependenciesMeta.optional`, so pnpm never installs harness packages from the registry). Keep that declaration when you edit the manifest — `npm run check` fails without it. Do **not** copy the file into a user agent preset (`~/.dsh/.agent-presets/...`): that location is outside every resolution scope and cannot resolve `@deepseek-ai/dsh-tools`.
 
 ## Install
 
-### Recommended: community bundle (`dsh plugin add`)
+### Desktop
+
+Open the DSH plugin market, search for `godot-bridge`, install it, and restart DSH. No command line is needed.
+
+### DSH Web
+
+Add the bundle to the Web profile:
 
 ```sh
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-`dsh plugin` is a pnpm forwarder: it installs the package into the profile and — because the package's `dsh.bundle` manifest points at `cordis.patch.yml`, which inserts the `tool-godot-bridge` and `task-center` rows (both referenced by package name) — appends `godot-bridge` to the profile's `dsh.profile.bundles` layer list. Pure ESM + assets, no build script, so a git install needs no `allowBuilds` exemption. After a restart, every session on that profile has the seventeen `godot_*` tools plus `task_center`, and the Plugins page shows the task-center panel.
+This is the Web-profile command, not a generic CLI install. `dsh plugin` is a pnpm forwarder: it installs the package into the profile and — because the package's `dsh.bundle` manifest points at `cordis.patch.yml`, which inserts the `tool-godot-bridge` and `task-center` rows (both referenced by package name) — appends `godot-bridge` to the profile's `dsh.profile.bundles` layer list. Pure ESM + assets, no build script, so a git install needs no `allowBuilds` exemption. After a restart, every session on that profile has the seventeen `godot_*` tools plus `task_center`, and the Plugins page shows the task-center panel.
+
 
 The same command installs a local checkout or a tarball:
 
