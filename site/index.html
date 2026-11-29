@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>godot-bridge · 从操作游戏到交付任务</title>
-<meta name="description" content="原生 DSH 插件，用于 AI 辅助游戏开发：Bridge 连接运行中的 Godot 4.x 游戏；任务中心把需求、开发、评审、测试、合并跑成可审计流水线。">
+<meta name="description" content="DSH 原生插件，用于 AI 辅助游戏开发：Bridge 连接运行中的 Godot 4.x 游戏；任务中心把需求、开发、评审、测试、合并跑成可审计流水线。">
 <meta name="theme-color" content="#151517">
 <meta property="og:title" content="godot-bridge · 从操作游戏到交付任务">
-<meta property="og:description" content="原生 DSH 插件：Bridge 连接并操作运行中的 Godot 游戏；任务中心负责开发、评审、测试与合并。">
+<meta property="og:description" content="DSH 原生插件：Bridge 连接并操作运行中的 Godot 游戏；任务中心负责开发、评审、测试与合并。">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="godot-bridge">
 <meta name="twitter:card" content="summary_large_image">
@@ -25,11 +25,11 @@
     <span>godot-bridge</span>
   </a>
   <nav class="nav-links" id="navLinks" aria-label="主导航">
-    <a href="#bridge">Bridge</a>
+    <a href="#bridge">插件</a>
     <a href="#task-center">任务中心</a>
-    <a href="#workflow">工作流</a>
-    <a href="#capabilities">能力地图</a>
-    <a href="#install">安装</a>
+    <a href="#workflow">任务流程</a>
+    <a href="#capabilities">能力概览</a>
+    <a href="#install">开始使用</a>
   </nav>
   <div class="nav-actions">
     <a class="btn small ghost" href="https://github.com/Smalldy/godot-bridge" target="_blank" rel="noreferrer">GitHub <span class="arrow">↗</span></a>
@@ -44,7 +44,7 @@
     <div class="hero-copy">
       <div class="eyebrow"><span class="pulse"></span> DeepSeek Harness Plugin · Godot 4.x</div>
       <h1>从操作游戏，<br><span class="grad">到交付任务</span></h1>
-      <p class="lede">原生 DSH 插件，用于 AI 辅助游戏开发：Bridge 连接运行中的 Godot 游戏，查看画面、操作并验证；Task Center 基于 DSH 智能体团队，把需求对齐、开发、评审、测试、合并串成一条流水线。</p>
+      <p class="lede">DSH 原生插件，用于 AI 辅助游戏开发：Bridge 连接运行中的 Godot 游戏，查看画面、操作并验证；任务中心基于 DSH 智能体团队，覆盖需求对齐、开发、评审、测试和合并。</p>
       <div class="hero-actions">
         <a class="btn primary" href="#install">开始安装 <span class="arrow">→</span></a>
         <a class="btn" href="#workflow">看看怎么工作</a>
@@ -59,7 +59,7 @@
       <div class="window">
         <div class="window-bar">
           <span class="lights"><i></i><i></i><i></i></span>
-          <span class="window-title">DSH · GodotBridge任务中心</span>
+          <span class="window-title">DSH · GodotBridge 任务中心</span>
         </div>
         <img src="assets/task-center.png" alt="DSH 侧栏与 GodotBridge 任务中心看板" width="1600" height="1000">
       </div>
@@ -113,14 +113,14 @@
     <div class="section-head">
       <div>
         <div class="kicker">Bridge</div>
-        <h2>一个 DSH 插件，替掉整套 MCP 桥</h2>
+        <h2>DSH 原生插件</h2>
       </div>
-      <p>不把游戏塞进另一个协议栈。godot-bridge 直接说 <code>McpInteractionServer</code> 的 newline-delimited JSON，从 DSH 宿主里原生调用。</p>
+      <p>godot-bridge 通过游戏内的 <code>McpInteractionServer</code> 直接通信，协议是 newline-delimited JSON，不额外启动 MCP 服务。</p>
     </div>
 
     <div class="split">
       <div class="split-copy">
-        <h3>启动、观察、操作，一条链路</h3>
+        <h3>启动、观察与操作</h3>
         <p>启动项目后自动等待 <code>127.0.0.1:9090</code>；如果游戏已经由编辑器启动，插件会接管现有实例，而不是再开一个。</p>
         <ul class="checks">
           <li><code>godot_run_project</code> 启动或接管，默认不带本地调试器，<code>eval</code> 可直接用</li>
@@ -191,20 +191,20 @@ godot_command {
     <div class="section-head">
       <div>
         <div class="kicker">Task Center</div>
-        <h2>把任务从对话里搬进看板</h2>
+        <h2>卡片式任务管理</h2>
       </div>
-      <p>第二个组件行 <code>godot-bridge/task-center</code>：在对话里用 <code>/godot-bridge-task-center-init</code> 激活，对齐需求、拆成开发或调查卡；项目任务板、依赖派发、文件锁、角色系统，以及真正能跑完的评审 / 测试 / 合并流水线。</p>
+      <p>第二个组件行 <code>godot-bridge/task-center</code>：在对话里用 <code>/godot-bridge-task-center-init</code> 激活，对齐需求、拆成开发或调查卡；项目任务板、依赖派发、文件锁、角色系统，以及评审、测试、合并流水线。</p>
     </div>
 
     <div class="task-layout">
       <div class="task-copy">
-        <h3>先对齐，再建卡，然后让卡自己跑</h3>
-        <p>在对话里对齐范围、验收和依赖，再拆成调查卡 / 开发卡；建卡后每张卡在自己的 git worktree 里执行。提交不是完成，评审不是自审，测试不是复述。</p>
+        <h3>在 DSH 对话中对齐需求，<br>由你的 Agent 建卡，完成任务</h3>
+        <p>先对齐范围、验收和依赖，再拆成调查卡或开发卡；建卡后每张卡在自己的 git worktree 里执行。提交后进入独立评审，再由宿主和测试者验证，通过后进入合并队列。</p>
         <div class="flow">
-          <div><span>01</span><b>Work</b><small>独立 worktree 实现，只改声明文件</small></div>
-          <div><span>02</span><b>Review</b><small>独立 reviewer 看 diff、证据和验收标准</small></div>
-          <div><span>03</span><b>Test</b><small>Host 机械验证 + tester 自己的探针</small></div>
-          <div><span>04</span><b>Merge</b><small>串行合并队列，目标移动则重建重测</small></div>
+          <div><span>01</span><b>实现</b><small>独立 worktree，只改声明文件</small></div>
+          <div><span>02</span><b>评审</b><small>独立评审者看 diff、证据和验收标准</small></div>
+          <div><span>03</span><b>测试</b><small>宿主自动验证 + 测试者的探针</small></div>
+          <div><span>04</span><b>合并</b><small>串行队列，目标移动则重建重测</small></div>
         </div>
         <a class="text-link" href="https://github.com/Smalldy/godot-bridge#task-center" target="_blank" rel="noreferrer">阅读任务中心完整规则 <span class="arrow">↗</span></a>
       </div>
@@ -217,12 +217,12 @@ godot_command {
     </div>
 
     <div class="mini-grid">
-      <div><b>依赖派发</b><span><code>B.dependsOn=[A]</code>：A 完成并合并后才派 B</span></div>
+      <div><b>依赖派发</b><span>B 依赖 A：A 完成并合并后才派 B</span></div>
       <div><b>文件锁</b><span>写卡时声明文件，调度前原子获取，完成/阻塞/取消释放</span></div>
-      <div><b>角色系统</b><span>worker / reviewer / tester，固定阶段绑定，可 Fork 模板</span></div>
-      <div><b>调查卡</b><span><code>kind:"investigate"</code> 交付报告，不进入评审/测试/合并</span></div>
-      <div><b>租约与恢复</b><span>60 分钟租约；host 重启退款 attempt，不冤枉健康任务</span></div>
-      <div><b>用户同意</b><span>agent 的 <code>start</code> 只是请求，面板批准后才真正派发</span></div>
+      <div><b>角色系统</b><span>执行者、评审者、测试者按阶段绑定，可复制角色模板</span></div>
+      <div><b>调查卡</b><span>交付报告，不进入评审、测试、合并</span></div>
+      <div><b>租约与恢复</b><span>任务租约 60 分钟；宿主重启后退还尝试次数，避免健康任务被误判</span></div>
+      <div><b>用户同意</b><span>Agent 的启动请求需要你在面板批准后才派发</span></div>
     </div>
   </div>
 </section>
@@ -232,29 +232,28 @@ godot_command {
     <div class="section-head center">
       <div>
         <div class="kicker">Workflow</div>
-        <h2>从一句话到合并，只有三步</h2>
+        <h2>任务处理流程</h2>
       </div>
     </div>
     <div class="steps">
       <article>
         <span class="step-num">1</span>
-        <h3>Onboard</h3>
-        <p>一次 <code>task_center { action: "onboard" }</code> 解析项目、检查 git/Godot 标记、绑定看板，缺团队就补团队。</p>
-        <pre><code>task_center { action: "onboard" }</code></pre>
+        <h3>进入项目</h3>
+        <p>在对话中激活任务中心，Agent 会解析项目、检查 git 与 Godot 标记、绑定看板，并补齐团队。</p>
+        <pre><code>/godot-bridge-task-center-init</code></pre>
       </article>
       <article>
         <span class="step-num">2</span>
-        <h3>Dispatch</h3>
-        <p>看板按优先级和依赖派发。每张卡先认领、拿文件锁、切 worktree，再交给 Team。</p>
-        <pre><code>pending → running → reviewing
-        → testing → done</code></pre>
+        <h3>拆卡与派发</h3>
+        <p>把目标拆成开发卡或调查卡；看板按优先级和依赖派发，每张卡先认领、拿文件锁、建立独立 worktree，再交给执行者。</p>
+        <pre><code>就绪 → 进行中 → 评审中
+→ 测试中 → 完成</code></pre>
       </article>
       <article>
         <span class="step-num">3</span>
-        <h3>Merge</h3>
-        <p>评审通过、Host 验证通过、tester 通过，才进入串行合并队列；目标移动就重建重测。</p>
-        <pre><code>git worktree add .worktrees/T-103-2
-branch task/T-103-2</code></pre>
+        <h3>评审、测试与合并</h3>
+        <p>独立评审、宿主验证和测试者探针都通过后，进入串行合并队列；目标移动就重建重测。</p>
+        <pre><code>评审 → 测试 → 合并</code></pre>
       </article>
     </div>
   </div>
@@ -265,9 +264,9 @@ branch task/T-103-2</code></pre>
     <div class="section-head">
       <div>
         <div class="kicker">Capability Map</div>
-        <h2>三块能力，一眼看完</h2>
+        <h2>能力概览</h2>
       </div>
-      <p>Bridge 操作游戏，Task Center 交付任务，中间是同一套 DSH 工具和流水线。</p>
+      <p>Bridge 负责操作游戏，工具箱提供底层工具，任务中心负责交付。</p>
     </div>
     <div class="capmap">
       <div class="caprow">
@@ -284,23 +283,23 @@ branch task/T-103-2</code></pre>
         </div>
       </div>
       <div class="caprow">
-        <div class="caplabel"><span class="capnum">02</span><b>Toolbox</b><small>工具箱</small></div>
+        <div class="caplabel"><span class="capnum">02</span><b>工具箱</b><small>底层工具</small></div>
         <div class="capbody capstats">
           <div><b>17</b><span>godot_* 工具</span></div>
           <div><b>100+</b><span>游戏命令</span></div>
           <div><b>16</b><span>headless 操作</span></div>
-          <div><b>0</b><span>MCP / Python</span></div>
+          <div><b>0</b><span>额外 MCP 进程</span></div>
         </div>
       </div>
       <div class="caprow">
-        <div class="caplabel"><span class="capnum">03</span><b>Task Center</b><small>交付任务</small></div>
+        <div class="caplabel"><span class="capnum">03</span><b>任务中心</b><small>交付任务</small></div>
         <div class="capbody">
           <div class="cappipe">
             <span><b>需求对齐</b><small>范围 / 验收</small></span><i>→</i>
             <span><b>建卡</b><small>调查 / 开发</small></span><i>→</i>
             <span><b>派发</b><small>独立 worktree</small></span><i>→</i>
             <span><b>评审</b><small>独立角色</small></span><i>→</i>
-            <span><b>测试</b><small>Host + tester</small></span><i>→</i>
+            <span><b>测试</b><small>宿主 + 测试者</small></span><i>→</i>
             <span><b>合并</b><small>串行队列</small></span>
           </div>
         </div>
@@ -313,8 +312,8 @@ branch task/T-103-2</code></pre>
   <div class="wrap install-grid">
     <div>
       <div class="kicker">Install</div>
-      <h2>装进 DSH，重启，开始用</h2>
-      <p class="install-lede">godot-bridge 支持 DSH 网页版和桌面版；CLI-only 会话不支持。按你的版本选择安装方式，装完重启。</p>
+      <h2>开始使用 GodotBridge</h2>
+      <p class="install-lede">GodotBridge 支持 DSH 网页版和桌面版；纯 CLI 会话不支持。按你的版本选择安装方式，装完重启。</p>
       <div class="install-methods">
         <div class="install-method" data-method="desktop">
           <div class="method-head">
@@ -331,7 +330,7 @@ branch task/T-103-2</code></pre>
             <span class="method-badge">网页版</span>
             <span class="method-title">Web profile 安装</span>
           </div>
-          <p class="method-copy">在 DSH 网页版的 profile 中加入 bundle，然后重启 DSH。这是 Web profile 命令，不是通用 CLI 安装方式。</p>
+          <p class="method-copy">在 DSH 网页版的 Web profile 中加入插件，然后重启 DSH。这条命令用于网页版，不是通用 CLI 安装方式。</p>
           <div class="install-code">
             <code id="installCmd">dsh plugin --profile web add github:Smalldy/godot-bridge</code>
             <button class="copy" id="copyBtn" aria-label="复制安装命令">复制</button>
@@ -349,9 +348,9 @@ branch task/T-103-2</code></pre>
       <div class="side-card">
         <div class="side-title">接下来</div>
         <ol>
-          <li>在会话里调用 <code>task_center { action: "onboard" }</code></li>
-          <li>打开侧栏 <b>GodotBridge任务中心</b></li>
-          <li>批准第一次 <code>start</code>，看板开始派发</li>
+          <li>在对话里输入 <code>/godot-bridge-task-center-init</code></li>
+          <li>打开侧栏 <b>GodotBridge 任务中心</b></li>
+          <li>批准第一次启动请求，看板开始派发</li>
         </ol>
       </div>
       <div class="side-card links">
@@ -366,8 +365,8 @@ branch task/T-103-2</code></pre>
 <section class="cta">
   <div class="wrap cta-inner">
     <svg class="brand-logo" viewBox="0 0 23.16 17.04" width="44" height="33" fill="none" aria-hidden="true"><path d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" fill="currentColor"/></svg>
-    <h2>把下一张任务卡交给看板</h2>
-    <p>让 Agent 在独立 worktree 里写、让 reviewer 看、让 tester 验，最后只合并通过的东西。GodotBridge 任务中心本身也是用任务中心持续迭代的。</p>
+    <h2>创建下一张任务卡</h2>
+    <p>让 Agent 在独立 worktree 里实现，由评审者审查、测试者验证，通过后再合并。GodotBridge 的任务中心本身也是用它持续迭代的。</p>
     <div class="hero-actions">
       <a class="btn primary" href="https://github.com/Smalldy/godot-bridge" target="_blank" rel="noreferrer">打开 GitHub <span class="arrow">↗</span></a>
       <a class="btn" href="#install">安装方式</a>
