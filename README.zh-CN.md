@@ -97,7 +97,7 @@ task_center { action: "onboard" }
 
 ## 环境要求
 
-- DeepSeek Harness 桌面版或网页版（带 host 运行时的会话）；CLI-only 会话不支持
+- **DSH 0.2.2-rc.2 或更新版本**的桌面版 / 网页版（最低要求是具名子代理 / AgentTeam 重构版）；CLI-only 会话不支持
 - 注册了 `McpInteractionServer` autoload 的 Godot 4.x 项目。若项目还没有，把 `plugin/mcp_interaction_server.gd` 复制到项目根，并以 `McpInteractionServer` 命名注册为 autoload（godot-mcp 项目已具备）。**`godot_run_project` 也会在缺失时自动安装**（把随包文件复制进 `autoload/` 并在 `project.godot` 注册）——无需手动处理；非 Godot 项目完全不受影响。
 - `node` 在 PATH 中
 - DSH Agent Teams 服务（worker / reviewer / tester 的 provision 能力）。缺少时任务卡保持 pending，并明确报告缺少服务。
@@ -135,9 +135,9 @@ dsh plugin --profile web add github:Smalldy/godot-bridge
 
 从 profile 中删除该包及其 `godot-bridge` bundle 层——重启后该 profile 的会话不再有 17 个 `godot_*` 工具。标准 `web` profile 本身不受影响（这条命令从不创建或删除 profile）。先 `godot_stop_project` 停掉运行中的游戏；插件卸载清理也会终止它启动的 Godot 子进程。任何时候可从桌面版插件市场重新安装，或在网页版用上面的 `add` 命令。
 
-## DSH 0.2+ 兼容性与故障排查
+## DSH 0.2.2+ 兼容性与故障排查
 
-DSH 0.2 用进程内的 **runtime resolution** 取代了旧的物理 module-fallback 层：launcher 把它装进 Node 的 ESM 与 CommonJS 解析器。解析器会针对「哪个模块在 import」决定是否把裸 `@deepseek-ai/*` 说明符路由到安装版自己的副本——这正是依赖 harness 包的插件能否加载的前提：
+最低版本是 **DSH 0.2.2-rc.2**：这一版引入具名、多层子代理和按会话启用的 AgentTeam，任务中心依赖这套模型。DSH 0.2 用进程内的 **runtime resolution** 取代了旧的物理 module-fallback 层：launcher 把它装进 Node 的 ESM 与 CommonJS 解析器。解析器会针对「哪个模块在 import」决定是否把裸 `@deepseek-ai/*` 说明符路由到安装版自己的副本——这正是依赖 harness 包的插件能否加载的前提：
 
 - **装在 profile 内**（`dsh plugin add github:…`、tarball，或任何位于 `$DSH_HOME/profiles/<name>/node_modules` 下的副本）：harness 包自动从安装版解析，无需任何声明。
 - **以 `link:` 安装**（符号链接指向本地 checkout）：插件真实路径落在 profiles 树之外，而 Node 的 ESM loader 会先 realpath 再 import。这种 *linked root* **只有在插件自己的 `peerDependencies` 里声明了该包名时**才会被路由——解析器读的是 `peerDependencies` 的键，不是 `dependencies`。godot-bridge 0.3.0 声明了 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery`，并标记 optional，避免 pnpm 去 registry 安装 harness 包。

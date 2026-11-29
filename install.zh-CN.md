@@ -25,6 +25,8 @@ cordis.patch.yml                  # bundle patch 层（插入两条 row：工具
 
 ## 安装
 
+需要 **DSH 0.2.2-rc.2 或更新版本**（具名子代理 / AgentTeam 重构版）。
+
 ### 桌面版
 
 打开 DSH 插件市场，搜索 `godot-bridge`，安装后重启 DSH。不需要命令行。

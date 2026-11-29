@@ -96,7 +96,7 @@ For the detailed state machine, board schema, action API, role system and harnes
 
 ## Requirements
 
-- DeepSeek Harness Desktop or Web (a session with a host runtime); CLI-only sessions are not supported
+- **DSH 0.2.2-rc.2 or newer** on Desktop or Web (the named-subagent / AgentTeam refactor is the minimum); CLI-only sessions are not supported
 - A Godot 4.x project with the `McpInteractionServer` autoload registered. If your project does not have it yet, copy `plugin/mcp_interaction_server.gd` to the project root and register it as an autoload named `McpInteractionServer` (godot-mcp projects already have this). **`godot_run_project` also auto-installs it when missing** (copies the vendored file into `autoload/` and registers it in `project.godot`), so no manual setup is needed — and non-Godot projects are completely unaffected.
 - `node` on PATH
 - DSH Agent Teams services (worker / reviewer / tester provisioning). Without them, task cards stay pending and report the missing service explicitly.
@@ -134,9 +134,9 @@ On Web, the same command also installs a local checkout or tarball (`dsh plugin 
 
 Removes the package and its `godot-bridge` bundle layer from the profile — after a restart the seventeen `godot_*` tools are gone from sessions on that profile. The standard `web` profile itself is untouched (this never creates or removes a profile). Stop any running game first with `godot_stop_project`; the plugin's unload cleanup also terminates a Godot child it started. Reinstall any time with the Web `add` command above, or from the Desktop market.
 
-## DSH 0.2+ compatibility and troubleshooting
+## DSH 0.2.2+ compatibility and troubleshooting
 
-DSH 0.2 replaced the old physical module-fallback layer with an in-process **runtime resolution** that the launcher installs into Node's ESM and CommonJS resolvers. The resolver decides, per importing module, whether a bare `@deepseek-ai/*` specifier is routed to the installation's own copy — which is what a plugin importing harness packages depends on:
+The minimum is **DSH 0.2.2-rc.2**: it introduced the named, multi-level subagent model and the per-session AgentTeam that the task center uses. DSH 0.2 replaced the old physical module-fallback layer with an in-process **runtime resolution** that the launcher installs into Node's ESM and CommonJS resolvers. The resolver decides, per importing module, whether a bare `@deepseek-ai/*` specifier is routed to the installation's own copy — which is what a plugin importing harness packages depends on:
 
 - **Installed inside the profile** (`dsh plugin add github:…`, a tarball, or any copy under `$DSH_HOME/profiles/<name>/node_modules`): harness packages resolve from the installation automatically. Nothing to declare.
 - **Installed as a `link:` dependency** (a symlinked local checkout): the plugin's real path lives outside the profiles tree, and Node's ESM loader resolves symlinks before importing. Such a *linked root* gets harness packages routed **only for names the plugin declares in its own `peerDependencies`** — the resolver reads `peerDependencies` keys, not `dependencies`. godot-bridge 0.3.0 declares `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery`, both marked optional so pnpm never tries to install harness packages from the registry.

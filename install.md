@@ -25,6 +25,8 @@ Because it imports `@deepseek-ai/*`, the module must resolve the harness depende
 
 ## Install
 
+Requires **DSH 0.2.2-rc.2 or newer** (the named-subagent / AgentTeam refactor).
+
 ### Desktop
 
 Open the DSH plugin market, search for `godot-bridge`, install it, and restart DSH. No command line is needed.

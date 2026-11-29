@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- **DSH 0.2 is now the minimum runtime**: the `@deepseek-ai/dsh-tools` peer is `>=0.2.0-rc.2`, the legacy `settings.register` fallback and `.volatile()` feature probe are removed, and `godot_set_engine_path` only reports `persisted: 'profile-patch'`. DSH 0.1.x installations are skipped by the host with a readable peer-range message; upgrade DSH before upgrading the plugin. A legacy `godot-bridge:` settings section is not migrated by entry id, but if `godotPath` is empty the plugin writes a surviving recorded path back once.
+- **DSH 0.2.2-rc.2 is now the minimum runtime** (the named-subagent / AgentTeam refactor): the `@deepseek-ai/dsh-tools` peer is `>=0.2.2-rc.2`, the legacy `settings.register` fallback and `.volatile()` feature probe are removed, and `godot_set_engine_path` only reports `persisted: 'profile-patch'`. DSH 0.1.x installations are skipped by the host with a readable peer-range message; upgrade DSH before upgrading the plugin. A legacy `godot-bridge:` settings section is not migrated by entry id, but if `godotPath` is empty the plugin writes a surviving recorded path back once.
 
 ### Added
 

@@ -11,7 +11,7 @@
 
 ### 破坏性变更
 
-- **DSH 0.2 成为最低运行时**：`@deepseek-ai/dsh-tools` peer 提升到 `>=0.2.0-rc.2`，移除旧 `settings.register` 兜底和 `.volatile()` 特性探测，`godot_set_engine_path` 只返回 `persisted: 'profile-patch'`。DSH 0.1.x 安装会被宿主以可读的 peer 范围消息 skip；请先升级 DSH 再升级插件。旧 `godot-bridge:` settings 段不会按 entry id 迁移，但 `godotPath` 为空时插件会把仍存在的记录值写回一次。
+- **DSH 0.2.2-rc.2 成为最低运行时**（具名子代理 / AgentTeam 重构版）：`@deepseek-ai/dsh-tools` peer 提升到 `>=0.2.2-rc.2`，移除旧 `settings.register` 兜底和 `.volatile()` 特性探测，`godot_set_engine_path` 只返回 `persisted: 'profile-patch'`。DSH 0.1.x 安装会被宿主以可读的 peer 范围消息 skip；请先升级 DSH 再升级插件。旧 `godot-bridge:` settings 段不会按 entry id 迁移，但 `godotPath` 为空时插件会把仍存在的记录值写回一次。
 
 ### 新增
 
