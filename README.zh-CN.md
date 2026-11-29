@@ -54,15 +54,28 @@ GodotBridge 已在 GitHub 开源，并已收录于 DSH 插件市场。任务中�
 
 ## 任务中心（task-center）
 
+任务中心是插件面向用户的那一半。**你不需要自己调用 `task_center`；这些调用由 Agent 完成。** 你的使用流程是：
+
+1. 在对话中输入 `/godot-bridge-task-center-init` 激活。
+2. 说清目标、验收标准和涉及的文件或模块。
+3. 让 Agent 创建**开发**或**调查**任务卡。
+4. 看到 start 申请时批准；然后在面板里跟踪。评审、测试和合并会自动完成。
+
+开发卡在自己的 git worktree 中工作，按依赖排队，并用文件锁隔离写入，所以不相关的卡可以并行且不会互相覆盖。调查卡交付的是报告，不是代码。如果 target 移动或出现合并冲突，会重建候选并重测，而不是合并过期结果。
+
+### 进入方式（Agent 侧）
+
 面板的“当前项目”按**会话**绑定：`/state`、`/task`、`/list` 和所有 action 都携带 `?session=<id>`，宿主只读取该会话的绑定（`state.sessionRootOf(id)` 是唯一读取入口，不存在进程全局的项目槽位）。没有会话标识的请求处于未绑定态，绝不会借用其他会话的项目。
 
-同一个包还会挂载第二个组件行 `godot-bridge/task-center`：项目级任务板 + 阶段驱动的派发器（含独立评审与测试）+ 文件锁 + 角色系统，以及中栏 GUI 面板（左侧栏「任务」）。插件激活时还会注册运行时技能 `godot-bridge-task-center-init`，并注入五条常驻硬规则（见下文）。
+同一个包还会挂载第二个组件行 `godot-bridge/task-center`：项目级任务板 + 阶段驱动的派发器（含独立评审与测试）+ 文件锁 + 角色系统，以及中栏 GUI 面板（左侧栏「任务」）。
 
-进入只需**一次调用**：`task_center { action: "onboard" }` 会解析项目根（显式 path，否则把会话工作区向上找到项目）、检查 git/Godot 标记、绑定看板、缺团队时自动补，最后返回一段简报和一个 `next` 步骤。新项目（只有 `project.godot`、还没 `git init`）和老项目（已有看板、卡住或待批准）都能自适应；找不到项目就请你给路径，绝不猜，也不会建卡或开启派发。模型把简报原样给你，只做 `next` 那一件事：
+Agent 进入项目时会自己调用 `task_center { action: "onboard" }`。这个调用会解析项目根（显式 path，否则把会话工作区向上找到项目）、检查 git/Godot 标记、绑定看板、缺团队时自动补，最后返回一段简报和一个 `next` 步骤。新项目（只有 `project.godot`、还没 `git init`）和老项目（已有看板、卡住或待批准）都能自适应；找不到项目就请你给路径，绝不猜，也不会建卡或开启派发。
 
 ```js
+// Agent 侧调用，用户不需要输入。
 task_center { action: "onboard" }
 ```
+
 
 ### 项目、会话与共享看板
 
@@ -85,7 +98,7 @@ task_center { action: "onboard" }
 6. **异常**：冲突或 target 移动会标记该申请并通知 owner，target 分支保持不变。`mergeRequest` / `rejectMerge` / `refreshMerge` 仍保留给用户或 `merger` 队友，用于手动整合、审计或修复。
 
 - **任务板**：`<项目>/.agents/tasks.json`。schema v2；读到 v1 会自动迁移（旧状态映射到当前词表、`blockedBy` 变成 `dependsOn`、旧 claim 被释放）。重复 id、非法条目、未来版本会被拒绝而不是覆盖。建议把该文件加入项目 `.gitignore`（它是运行态，不是源码）。
-- **动作 API**：`task_center` 工具与 `POST /godot-bridge/task-center/action` 共用同一套动作：`create / update / delete / list / get / board / start / pause / approveStart / rejectStart / cancelStartRequest / settings / tick / submit / report / approveReview / requestChanges / passTest / failTest / mergeRequest / refreshMerge / rejectMerge / cancel / reopen / block / unblock / retry / locks / openProject / rolesList / rolesPreview / rolesCreate / rolesUpdate / rolesDelete / rolesBind / rolesDrain / rolesReplace / rolesReset / skillsCatalog / harnessStart / harnessStatus / harnessSmoke / harnessRestart / harnessStop`。`verify` 不是动作而是任务字段：`create` / `update` 可带，工具侧暴露为对象参数（`null` 清除）。
+- **内部动作 API（工具作者参考；用户不需要直接调用）**：`task_center` 工具与 `POST /godot-bridge/task-center/action` 共用同一套动作：`create / update / delete / list / get / board / start / pause / approveStart / rejectStart / cancelStartRequest / settings / tick / submit / report / approveReview / requestChanges / passTest / failTest / mergeRequest / refreshMerge / rejectMerge / cancel / reopen / block / unblock / retry / locks / openProject / rolesList / rolesPreview / rolesCreate / rolesUpdate / rolesDelete / rolesBind / rolesDrain / rolesReplace / rolesReset / skillsCatalog / harnessStart / harnessStatus / harnessSmoke / harnessRestart / harnessStop`。`verify` 不是动作而是任务字段：`create` / `update` 可带，工具侧暴露为对象参数（`null` 清除）。
 - **运行时技能与常驻规则**：激活该行会向宿主技能目录注册 `godot-bridge-task-center-init`。正文只是入口/路由（Lead 边界、`onboard`、next 表、最小工作流）。细节章节是 `plugin/task-center/skills/` 下的普通资源文件（`cards.md`、`run.md`、`gates.md`、`reference.md`），通过 `resourceBase` 按需读取；它们不是技能，所以技能目录里只有 init。`reference.md` 由 `npm run build:skills` 从动作注册表生成，不会与 API 漂移。另有五条常驻硬规则随系统提示注入：第一动作是 `onboard`；`start` 只是需要用户批准的申请；评审/测试结论只属于对应角色；任务工作只在任务 worktree 里、绝不提交到 target；不要手改 `.agents/tasks.json`。`task_center` 工具描述刻意收敛为指向该技能的短路由。宿主没有技能注册表或系统提示服务时两者都静默跳过，工具、路由与调度照常可用。
 - **依赖**：`B.dependsOn = [A]` 表示 A 完成**且已合并**后才派发 B。就绪任务按 `priority` 降序、创建时间升序取。`A <- B <- C`、`D`、`E <- F` 会先派发 A、D、E；A 完成后派发 B，E 完成后派发 F。
 - **派发**：开始/暂停是项目级状态（持久化在板子里）。GUI 只暴露**最大并发**：最多同时跑这么多个任务；执行者上限自动设为并发 + 1，没有空闲执行者时会自动新建，连续失败 3 次后任务阻塞（高级调用仍可用 `settings` 覆盖）。每次派发先 claim（60 分钟租约；assignee 任何活动都会续租，另有固定节奏的宿主心跳）再交给 Agent Teams：优先 `sendMessage` 给空闲成员，否则 `spawnTeammate`。
@@ -111,9 +124,10 @@ task_center { action: "onboard" }
 
 ### 调查卡（`kind: 'investigate'`）
 
-卡不一定都是改代码。**开发卡**走上面的 worktree → 评审 → 测试 → 合并流水线；**调查卡**回答一个问题，交付一份**报告**，没有评审、测试、合并。`create` 时带 `kind: "investigate"`：
+卡不一定都是改代码。**开发卡**走上面的 worktree → 评审 → 测试 → 合并流水线；**调查卡**回答一个问题，交付一份**报告**，没有评审、测试、合并。让 Agent 创建调查卡即可；Agent 侧调用示例如下（用户不需要输入）：
 
 ```js
+// Agent 侧调用，用户不需要输入。
 task_center {
   action: "create",
   title: "加载器为什么慢？",
@@ -123,9 +137,10 @@ task_center {
 }
 ```
 
-派发时从 target head 切一个 **detached scratch** checkout（没有任务分支；`writeFiles` 只是提示，不会加锁），宿主固定 brief 里写明：只调查，不要 commit、不要 submit、不要 merge；需要第二份 checkout 时只允许 `.worktrees/probe-<id>-*`，并且每个路径都要写进报告 artifacts。卡用唯一完成动作 `report` 收尾：
+派发时从 target head 切一个 **detached scratch** checkout（没有任务分支；`writeFiles` 只是提示，不会加锁），宿主固定 brief 里写明：只调查，不要 commit、不要 submit、不要 merge；需要第二份 checkout 时只允许 `.worktrees/probe-<id>-*`，并且每个路径都要写进报告 artifacts。卡由 Agent 提交报告收尾（Agent 侧调用，用户不需要输入）：
 
 ```js
+// Agent 侧调用，用户不需要输入。
 task_center {
   action: "report",
   id: "T-42",

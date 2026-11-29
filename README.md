@@ -56,15 +56,28 @@ The remaining godot-mcp tools were implemented in the MCP server's own Node proc
 
 ## Task Center
 
+Task Center is the user-facing half of the plugin. **You do not call `task_center` yourself; the agent does.** Your workflow is:
+
+1. In chat, activate it with `/godot-bridge-task-center-init`.
+2. Describe the goal, acceptance criteria, and any files or modules involved.
+3. Ask the agent to create a **development** or **investigation** card.
+4. When the start request appears, approve it. Then follow the card in the panel; review, testing, and merge run automatically.
+
+A development card works in its own git worktree, honors dependencies, and takes file locks so unrelated cards can run in parallel without overwriting each other. An investigation card delivers a report instead of code. If the target moves or a merge conflict appears, the candidate is rebuilt and retested rather than merged stale.
+
+### How entry works (agent-side)
+
 The panel's current project is bound **per session**: `/state`, `/task`, `/list` and every action carry `?session=<id>`, and the Host reads only that session's binding (`state.sessionRootOf(id)` is the single reader — there is no process-global project slot). A request without a session id is unbound and never borrows another session's project.
 
-The same package mounts a second component row, `godot-bridge/task-center`: a project task board, a phase-driven dispatcher with independent review and testing, file locks, a role system, and a centre-column GUI panel (sidebar entry “Tasks”).
+The same package mounts a second component row, `godot-bridge/task-center`: a project task board, a phase-driven dispatcher with independent review and testing, file locks, a role system, and a centre-column GUI panel (sidebar entry "Tasks").
 
-Entry is **one call**: `task_center { action: "onboard" }` resolves the project root (an explicit path, else the session workspace walked up), checks the git/Godot markers, binds the board, bootstraps a missing Team, and answers a short brief plus one `next` step. It adapts to both a fresh project (a `project.godot` before `git init`) and an existing board (blockers, a pending approval), never guesses a path, never creates a card and never starts dispatch; if nothing is found it asks for a path. The model forwards the brief untouched and does the one next step:
+When the agent enters a project, it calls `task_center { action: "onboard" }` itself. That resolves the project root (an explicit path, else the session workspace walked up), checks the git/Godot markers, binds the board, bootstraps a missing Team, and answers a short brief plus one `next` step. It adapts to both a fresh project (a `project.godot` before `git init`) and an existing board (blockers, a pending approval), never guesses a path, never creates a card and never starts dispatch; if nothing is found it asks for a path.
 
 ```js
+// Agent-side call; users do not type this.
 task_center { action: "onboard" }
 ```
+
 
 ### Sessions, teams and the shared board
 
@@ -87,7 +100,7 @@ Every task runs in its own git worktree — `<project>/.worktrees/<taskId>-<atte
 6. **Exceptions**: a conflict or a moved target marks the request and notifies the owner; the target branch is never touched. `mergeRequest` / `rejectMerge` / `refreshMerge` stay available to the user or the `merger` teammate for manual integration, audit or repair.
 
 - **Board**: `<project>/.agents/tasks.json`. Schema v2; a v1 board migrates on read (old statuses collapse into the current vocabulary, `blockedBy` becomes `dependsOn`, a stale claim is released). Duplicate ids, malformed entries and future versions are refused instead of overwritten. Add the file to the project's `.gitignore` — it is working state, not source.
-- **Action API**: the `task_center` tool and `POST /godot-bridge/task-center/action` share one vocabulary: `create / update / delete / list / get / board / start / pause / approveStart / rejectStart / cancelStartRequest / settings / tick / submit / report / approveReview / requestChanges / passTest / failTest / mergeRequest / refreshMerge / rejectMerge / cancel / reopen / block / unblock / retry / locks / openProject / rolesList / rolesPreview / rolesCreate / rolesUpdate / rolesDelete / rolesBind / rolesDrain / rolesReplace / rolesReset / skillsCatalog / harnessStart / harnessStatus / harnessSmoke / harnessRestart / harnessStop`. `verify` is a task field rather than an action: `create` / `update` take it, and the tool exposes it as an object parameter (`null` clears it).
+- **Internal action API (tool authors; users do not call these directly)**: the `task_center` tool and `POST /godot-bridge/task-center/action` share one vocabulary: `create / update / delete / list / get / board / start / pause / approveStart / rejectStart / cancelStartRequest / settings / tick / submit / report / approveReview / requestChanges / passTest / failTest / mergeRequest / refreshMerge / rejectMerge / cancel / reopen / block / unblock / retry / locks / openProject / rolesList / rolesPreview / rolesCreate / rolesUpdate / rolesDelete / rolesBind / rolesDrain / rolesReplace / rolesReset / skillsCatalog / harnessStart / harnessStatus / harnessSmoke / harnessRestart / harnessStop`. `verify` is a task field rather than an action: `create` / `update` take it, and the tool exposes it as an object parameter (`null` clears it).
 - **Runtime skill and always-on rules**: activating the row registers the skill `godot-bridge-task-center-init` with the host skill catalog. Its body is the small entry/router (Lead boundary, `onboard`, next-code table, minimal workflow). The detailed chapters are plain resource files under `plugin/task-center/skills/` (`cards.md`, `run.md`, `gates.md`, `reference.md`) exposed through `resourceBase`; they are not skills, so the catalog has only the init entry. `reference.md` is generated from the action registry by `npm run build:skills`, so it cannot drift from the API. Five always-on rules ride the system prompt: the first move is `onboard`; `start` is only a request that the user approves; review/test verdicts belong to the matching role; task work stays in the task worktree and never commits to the target; never hand-edit `.agents/tasks.json`. The `task_center` tool description is deliberately a short router to that skill. A host without a skill registry or system-prompt service silently skips both and still gets the tool, the routes and the scheduler.
 - **Dependencies**: `B.dependsOn = [A]` means B runs only after A is done **and merged**. Ready tasks are ordered by `priority` descending, then creation time. `A <- B <- C`, `D`, `E <- F` dispatch A, D, E first; A's completion dispatches B, E's completion dispatches F.
 - **Dispatch**: start/pause is a project-level state persisted in the board. The GUI exposes one number, **maximum concurrency**: at most that many tasks run at once; the WorkAgent cap is derived as concurrency + 1, a worker is spawned when none is idle, and a task blocks after 3 consecutive failures (the advanced `settings` action can still override these). Every dispatch claims the task first (a 60-minute lease that any assignee activity renews, plus a fixed host heartbeat), then hands it to Agent Teams — `sendMessage` to an idle member, otherwise `spawnTeammate`.
@@ -113,9 +126,10 @@ Every task runs in its own git worktree — `<project>/.worktrees/<taskId>-<atte
 
 ### Investigation cards (`kind: 'investigate'`)
 
-A card is not always a code change. A **dev** card walks the worktree → review → test → merge pipeline above; an **investigation** answers a question and delivers a **report**, with no review, test or merge. Create one with `kind: "investigate"`:
+A card is not always a code change. A **dev** card walks the worktree → review → test → merge pipeline above; an **investigation** answers a question and delivers a **report**, with no review, test or merge. Ask the agent to create one; the agent-side call looks like this (users do not type it):
 
 ```js
+// Agent-side call; users do not type this.
 task_center {
   action: "create",
   title: "Why is the loader slow?",
@@ -125,9 +139,10 @@ task_center {
 }
 ```
 
-Dispatch cuts a **detached scratch** checkout from the target head (no task branch; `writeFiles` is a hint, never a lock), and the host-fixed brief says: investigate only — do not commit, do not submit, do not merge; a second checkout is allowed only at `.worktrees/probe-<id>-*` and every such path belongs in the report artifacts. The card completes with the one action `report`:
+Dispatch cuts a **detached scratch** checkout from the target head (no task branch; `writeFiles` is a hint, never a lock), and the host-fixed brief says: investigate only — do not commit, do not submit, do not merge; a second checkout is allowed only at `.worktrees/probe-<id>-*` and every such path belongs in the report artifacts. The card completes when the agent submits a report (agent-side only):
 
 ```js
+// Agent-side call; users do not type this.
 task_center {
   action: "report",
   id: "T-42",
