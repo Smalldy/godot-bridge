@@ -77,6 +77,17 @@ export const Config = Schema.object({
   godotPath: godotPathField,
 })
 export function apply(ctx, config) {
+  try {
+    return applyRuntime(ctx, config)
+  } catch (error) {
+    try {
+      ctx.logger.error('[godot-bridge] apply failed; the plugin stays loaded without its tools: ' + String((error && error.stack) || error))
+    } catch (e) {}
+    return undefined
+  }
+}
+
+function applyRuntime(ctx, config) {
   const subprocess = ctx.subprocess
   const timer = ctx.timer
   const tools = ctx.tools
