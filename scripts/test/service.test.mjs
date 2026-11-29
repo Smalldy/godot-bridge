@@ -322,6 +322,41 @@ const ids = (board) => board.tasks.map((task) => task.id).join(',')
   check('a running task cannot be claimed again', twice.code === 'not-pending', JSON.stringify(twice))
 }
 
+// ── T-283: a claim writes no retired compatibility keys, no compat suffix ──
+{
+  const board = make(base(), 'A').board
+  // A compatibility-era dispatcher could still hand the trio over; the claim has
+  // to ignore it instead of writing the retired metadata onto the record again.
+  const claimed = claimTask(board, 'T-1', { name: 'w', session: 's-w', cardSession: 'session-card', ownerCompat: true, compat: true, compatDetail: 'single-team legacy' }, T0)
+  const record = claimed.ok === true ? claimed.task.dispatch : null
+  const note = claimed.ok === true ? String(claimed.task.history.slice(-1)[0].note) : ''
+  check('T-283 a claim still succeeds', claimed.ok === true, JSON.stringify(claimed))
+  check(
+    'T-283 the claim record carries none of the retired compatibility keys',
+    record !== null && record !== undefined && !('ownerCompat' in record) && !('compat' in record) && !('compatDetail' in record),
+    JSON.stringify(record),
+  )
+  check(
+    'T-283 the dispatch note keeps its facts and drops the compat suffix',
+    note.indexOf('dispatched to w') === 0 && note.indexOf('(session session-card)') >= 0 && note.indexOf('compat') < 0 && note.indexOf('single-team') < 0,
+    note,
+  )
+}
+
+// ── T-283: history is not migrated — a legacy compat note stays verbatim ───
+{
+  const board = make(base(), 'A').board
+  const legacyNote = 'dispatched to w0 for the demo project (compat: single-team legacy)'
+  findTask(board, 'T-1').history.push({ at: new Date(T0).toISOString(), by: 'scheduler', byName: 'w0', from: 'pending', to: 'running', note: legacyNote })
+  const claimed = claimTask(board, 'T-1', { name: 'w', session: 's-w' }, T0 + 100)
+  const kept = claimed.board.tasks[0].history.filter((entry) => entry.byName === 'w0')[0]
+  check(
+    'T-283 an old dispatch note keeps its text unchanged',
+    kept !== undefined && kept.note === legacyNote,
+    JSON.stringify(claimed.board.tasks[0].history.map((entry) => entry.note)),
+  )
+}
+
 // lease expiry and the attempt budget
 {
   let board = make(base(), 'A').board

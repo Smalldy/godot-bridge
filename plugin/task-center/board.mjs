@@ -659,9 +659,8 @@ function normaliseTask(raw, index, now) {
           // record, so the panel/history can prove dispatch never crossed sessions.
           leadSession: typeof raw.dispatch.leadSession === 'string' ? raw.dispatch.leadSession : null,
           session: typeof raw.dispatch.session === 'string' ? raw.dispatch.session : null,
-          ownerCompat: raw.dispatch.ownerCompat === true,
-          compat: raw.dispatch.compat === true,
-          compatDetail: typeof raw.dispatch.compatDetail === 'string' ? raw.dispatch.compatDetail : null,
+          // T-283: the retired single-team dispatch compatibility trio is no longer
+          // read. A legacy board still loads; the keys are dropped from the record.
           project: typeof raw.dispatch.project === 'string' ? raw.dispatch.project : null,
           keep: raw.dispatch.keep === true,
         }
