@@ -8,8 +8,16 @@
  */
 export function buildConfig(Schema) {
   const base = Schema.string().default('')
-  const supportsVolatile = typeof base.volatile === 'function'
-  const field = supportsVolatile ? base.volatile() : base
+  let supportsVolatile = false
+  let field = base
+  if (typeof base.volatile === 'function') {
+    try {
+      field = base.volatile()
+      supportsVolatile = true
+    } catch (error) {
+      field = base
+    }
+  }
   return {
     supportsVolatile: supportsVolatile,
     Config: Schema.object({ godotPath: field }),

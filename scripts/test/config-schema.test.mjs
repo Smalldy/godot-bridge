@@ -32,3 +32,19 @@ test('new schemastery uses the volatile field', () => {
   assert.equal(built.supportsVolatile, true)
   assert.equal(built.Config.godotPath, volatile)
 })
+
+test('a volatile method that throws also falls back', () => {
+  const fallback = {
+    plain: true,
+    volatile() { throw new Error('schema exploded') },
+  }
+  const Schema = {
+    string() {
+      return { default() { return fallback } }
+    },
+    object(value) { return value },
+  }
+  const built = buildConfig(Schema)
+  assert.equal(built.supportsVolatile, false)
+  assert.equal(built.Config.godotPath, fallback)
+})
