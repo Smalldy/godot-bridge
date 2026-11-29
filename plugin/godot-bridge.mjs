@@ -64,24 +64,19 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
  * Godot-needing tools fall back to resolving `godot` on PATH. (Plain ESM — no
  * TS interface.)
  */
-// `godotPath` is a VOLATILE field on DSH 0.2.2-rc.2+: the settings form
-// projects volatile fields, and such a field is updated in place without
-// remounting the plugin (the resolved value is a frozen `{ get() }` reference),
-// so the live value is read through that reference. Older schemastery builds
-// have no `.volatile()`; keep their plain field so a host that did not enforce
-// the peer range still boots instead of failing at import.
-const godotPathBase = Schema.string().default('')
-const supportsVolatile = typeof godotPathBase.volatile === 'function'
-const godotPathField = supportsVolatile ? godotPathBase.volatile() : godotPathBase
-export const Config = Schema.object({
-  godotPath: godotPathField,
-})
+// `godotPath` is VOLATILE when the host supports it. Build the exported
+// Config through the injectable helper so an older schemastery copy cannot
+// throw at import; the live value is read through the frozen { get() } ref.
+const runtimeConfig = buildConfig(Schema)
+const supportsVolatile = runtimeConfig.supportsVolatile
+export const Config = runtimeConfig.Config
+
 export function apply(ctx, config) {
   try {
     return applyRuntime(ctx, config)
   } catch (error) {
     try {
-      ctx.logger.error('[godot-bridge] apply failed; the plugin stays loaded without its tools: ' + String((error && error.stack) || error))
+      ctx.logger.error('[godot-bridge] apply failed; the host stays up but this plugin may be partially initialized: ' + String((error && error.stack) || error))
     } catch (e) {}
     return undefined
   }
