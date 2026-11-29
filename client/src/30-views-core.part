@@ -1,0 +1,86 @@
+
+		function createTaskCenterViews(ctx, store) {
+			/** Locale subscription; the panel re-renders when the language flips. */
+			function useTranslate() {
+				const force = React.useReducer(function (count) { return count + 1 }, 0)[1]
+				React.useEffect(function () {
+					return ctx.locale.subscribe(force)
+				}, [])
+				return ctx.locale.bind(TC_NS)
+			}
+
+			/** A slow clock for lease countdowns and relative ages. */
+			function useNow(intervalMs) {
+				const [now, setNow] = React.useState(function () { return Date.now() })
+				React.useEffect(function () {
+					const handle = setInterval(function () { setNow(Date.now()) }, intervalMs)
+					return function () { clearInterval(handle) }
+				}, [])
+				return now
+			}
+
+			function useSnapshot() {
+				return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+			}
+
+			function toneForDependency(allTasks, id) {
+				const dependency = allTasks.filter(function (task) { return task.id === id })[0]
+				if (dependency === undefined) return 'broken'
+				if (dependency.status === 'done') return 'done'
+				if (dependency.status === 'cancelled') return 'broken'
+				return 'waiting'
+			}
+
+			/**
+			 * The Host's report on why a pending task has not been dispatched. It
+			 * is informational only: the panel never decides readiness itself, it
+			 * renders the reason the Host computed.
+			 */
+			const WAITING_REASON = {
+				'dispatch-paused': { key: 'waitDispatchPaused', tone: 'waiting' },
+				dependency: { key: 'waitDependency', tone: 'waiting' },
+				'dependency-broken': { key: 'waitDependencyBroken', tone: 'broken' },
+				'file-lock': { key: 'waitFileLock', tone: 'waiting' },
+				// T-108: a transient dirty window is a wait, not a fault.
+				'dirty-worktree': { key: 'waitEnvironmentDirty', tone: 'waiting' },
+				concurrency: { key: 'waitConcurrency', tone: 'waiting' },
+				// Merge-side waits: a stale candidate is rebuilt automatically; a
+				// needs-rebase card is NOT retried and needs a human rebase.
+				'candidate-stale': { key: 'waitCandidateStale', tone: 'waiting' },
+				'needs-rebase': { key: 'waitNeedsRebase', tone: 'broken' },
+			}
+
+			/** The waiting-reason chip, or null when the Host reported none. */
+			function waitingChip(task, t, key) {
+				const reason = task.waitingReason
+				if (typeof reason !== 'string') return null
+				const entry = WAITING_REASON[reason]
+				if (entry === undefined) return null
+				// The host's detail is the WHY (conflicted files, which branch/target to
+				// rebase onto); the visible label stays short.
+				const detail = typeof task.waitingDetail === 'string' && task.waitingDetail !== '' ? task.waitingDetail : t(entry.key)
+				return h('span', { key: key, className: 'gbt-chip', 'data-tone': entry.tone, 'data-waiting': reason, title: detail }, '⏳ ' + t(entry.key))
+			}
+
+			/* TASK_CARD_MODULE */
+			/* COLUMN_MODULE */
+			/* BOARD_MODULE */
+			/** Local day bucket for the completed-tasks drawer. */
+			function tcDayKey(iso, nowMs) {
+				const at = tcTime(iso)
+				if (at === null) return 'earlier'
+				const day = new Date(at)
+				const today = new Date(nowMs)
+				const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+				const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000
+				if (at >= startOfToday) return 'today'
+				if (at >= startOfYesterday) return 'yesterday'
+				return 'earlier'
+			}
+
+			/**
+			 * The "all completed tasks" drawer: paged (50/page) through the T-82
+			 * /list route, searched server-side with a debounce, grouped by local day,
+			 * and summary-only - a click opens the detail drawer, which fetches one
+			 * card, instead of pulling 50 details up front.
+			 */

@@ -59,20 +59,17 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
  * package name), which is what puts the `Godot engine path` field on the
  * godot-bridge card's page of the Plugins page. Form saves go through the
  * settings service into the SAME profile cordis.patch.yml layer this plugin's
- * godot_set_engine_path tool writes, applied immediately; DSH 0.1.6-0.1.x
- * declares that slot but has no form service, so the browser half registers
- * nothing there and the card behaves as it did before. DSH 0.1.x falls back to
- * the legacy settings scope. When unset, Godot-needing tools fall back to
- * resolving `godot` on PATH. (Plain ESM — no TS interface.)
+ * godot_set_engine_path tool writes, applied immediately. When unset,
+ * Godot-needing tools fall back to resolving `godot` on PATH. (Plain ESM — no
+ * TS interface.)
  */
-// `godotPath` is a VOLATILE field on DSH >= 0.2: the settings form projects
-// volatile fields, and such a field is updated in place without remounting the
-// plugin (the resolved value is a frozen `{ get() }` reference), so the live
-// value must be read through that reference. Older schemastery builds without
-// `.volatile()` keep a plain field and remain editable through cordis config.
-const godotPathField = Schema.string().default('')
+// `godotPath` is a VOLATILE field: the settings form projects volatile fields,
+// and such a field is updated in place without remounting the plugin (the
+// resolved value is a frozen `{ get() }` reference), so the live value is read
+// through that reference.
+const godotPathField = Schema.string().default('').volatile()
 export const Config = Schema.object({
-  godotPath: typeof godotPathField.volatile === 'function' ? godotPathField.volatile() : godotPathField,
+  godotPath: godotPathField,
 })
 
 export function apply(ctx, config) {
@@ -83,37 +80,21 @@ export function apply(ctx, config) {
 
   const PORT = 9090
 
-  // ── engine-path configuration (dual-stack, user-owned) ──────────────────
-  // godotPath is OPTIONAL and user-owned. Godot is a portable exe that can
-  // live anywhere, so neither the plugin author nor the deployment presets a
-  // path. DSH >= 0.2 removed `settings.register`: configuration now lives in
-  // this plugin's Config and is persisted through
-  // @deepseek-ai/dsh-config-editor, which rewrites the active profile's
-  // cordis.patch.yml and reconciles the Loader. DSH 0.1.x only exposes the
-  // settings-scope API, so that path remains as the fallback for the declared
-  // `>=0.1.6-0` peer range (see the 0.1.x deprecation plan in the issue
-  // tracker). Neither path throws from apply: a missing service degrades to
-  // guidance and never disables the pure-file tools. When unset, Godot-needing
-  // tools fall back to resolving `godot` on PATH.
-  const NS = 'godot-bridge'
-  // A volatile field (DSH >= 0.2) resolves to a frozen `{ get() }` reference
-  // whose value is updated in place without remounting; a plain field (older
-  // runtimes, or a schemastery without `.volatile()`) is the value itself.
+  // ── engine-path configuration (user-owned) ─────────────────────────────
+  // godotPath is OPTIONAL and user-owned. Godot is a portable exe that can live
+  // anywhere, so neither the plugin author nor the deployment presets a path.
+  // DSH 0.2 removed `settings.register`; configuration lives in this plugin's
+  // Config and is persisted through @deepseek-ai/dsh-config-editor, which
+  // rewrites the active profile's cordis.patch.yml and reconciles the Loader.
+  // A missing service degrades to guidance and never disables the pure-file
+  // tools. When unset, Godot-needing tools fall back to resolving `godot` on
+  // PATH.
   function readField(value) {
     return value && typeof value.get === 'function' ? value.get() : value
   }
   let migrationAttempted = false
-  let engineWriter = null   // DSH >= 0.2: configEditor.edit -> profile patch
-  let engineScope = null    // DSH 0.1.x: settings scope
-  // Read from the same source the writer targets, so a runtime offering both
-  // cannot write one place and read another. `config` is the live resolved
-  // config here (volatile fields are references, see readField), which is
-  // exactly what configEditor edits.
+  let engineWriter = null
   function current() {
-    if (engineWriter) return config
-    if (engineScope) {
-      try { return engineScope.get() } catch (e) {}
-    }
     return config
   }
   ctx.inject(['configEditor'], function (cctx) {
@@ -137,36 +118,6 @@ export function apply(ctx, config) {
       restoreLegacyGodotPath()
     } catch (e) {
       try { ctx.logger.warn('[godot-bridge] configEditor wiring skipped: ' + String((e && e.message) || e)) } catch (e2) {}
-    }
-  })
-  // 0.1.x fallback. On 0.2 `settings.register` is gone, so this child wires
-  // nothing at all; the engineWriter above serves that runtime.
-  ctx.inject(['settings'], function (sctx) {
-    try {
-      const settings = sctx.settings
-      if (!settings || typeof settings.register !== 'function') return
-      const scope = settings.register(NS, Config, {
-        base: config,
-        validate: function (value) {
-          const raw = value ? readField(value.godotPath) : ''
-          const p = typeof raw === 'string' ? raw.trim() : ''
-          if (p.length > 0 && !existsSync(p)) {
-            throw new Error('godot-bridge: godotPath points to a nonexistent file: "' + p + '"')
-          }
-        },
-      })
-      engineScope = scope
-      sctx.effect(function () {
-        return function () {
-          // Settings detached (not our own unload): fall back to the composition
-          // entry config so the plugin keeps working exactly as composed.
-          if (ctx.fiber && (ctx.fiber.state === 4 || ctx.fiber.state === 5)) return
-          engineScope = null
-        }
-      })
-    } catch (e) {
-      // Registration drift must degrade, not take the whole plugin down.
-      try { ctx.logger.warn('[godot-bridge] legacy settings registration skipped: ' + String((e && e.message) || e)) } catch (e2) {}
     }
   })
 
@@ -1338,7 +1289,7 @@ export function apply(ctx, config) {
     'screenshot', 'click', 'key_press', 'eval', 'wait', 'mouse_move',
     'get_ui_elements', 'get_scene_tree', 'get_property', 'set_property',
     'call_method', 'get_node_info', 'instantiate_scene', 'remove_node',
-    'change_scene', 'pause', 'get_performance', 'connect_signal',
+    'change_scene', 'pause', 'get_performance', 'get_instance_info', 'connect_signal',
     'disconnect_signal', 'emit_signal', 'play_animation', 'tween_property',
     'get_nodes_in_group', 'find_nodes_by_class', 'reparent_node', 'key_hold',
     'key_release', 'scroll', 'mouse_drag', 'gamepad', 'get_camera',
@@ -1370,7 +1321,7 @@ export function apply(ctx, config) {
   const defs = [
     defineTool({
       name: 'godot_set_engine_path',
-      description: 'Persist the Godot engine executable path into this plugin\'s configuration so subsequent godot_* tools can launch the project or run headless operations. Use this when the user tells you where their Godot executable is (or right after you asked them for it). The path must exist; it is written through the profile configuration service (DSH >= 0.2, applied immediately) or the legacy settings service (DSH 0.1.x), and takes effect without a restart.',
+      description: 'Persist the Godot engine executable path into this plugin\'s configuration so subsequent godot_* tools can launch the project or run headless operations. Use this when the user tells you where their Godot executable is (or right after you asked them for it). The path must exist; it is written through the DSH 0.2+ profile configuration service and takes effect without a restart.',
       required: ['godot_path'],
       properties: {
         godot_path: { type: 'string', description: 'Absolute path to the Godot executable (the real exe, never a version-manager shim)' },
@@ -1386,14 +1337,6 @@ export function apply(ctx, config) {
             return { error: 'failed to save engine path: ' + String((e && e.message) || e) }
           }
           return { success: true, godot_path: p, persisted: 'profile-patch', note: 'Engine path saved to this profile\'s plugin configuration (applied immediately; no restart needed).' }
-        }
-        if (engineScope) {
-          try {
-            await engineScope.update({ godotPath: p })
-          } catch (e) {
-            return { error: 'failed to save engine path: ' + String((e && e.message) || e) }
-          }
-          return { success: true, godot_path: p, persisted: 'settings', note: 'Engine path saved to settings (hot-reloaded; no restart needed).' }
         }
         return { error: 'no configuration service is available in this session, so the engine path cannot be persisted. Ask the user to set it in the GUI (Plugins -> godot-bridge -> the "Godot engine path" field on that card\'s page) or by hand on the `tool-godot-bridge` row of the profile\'s cordis.patch.yml, or to pass godot_path per call.' }
       },

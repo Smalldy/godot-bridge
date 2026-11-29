@@ -1,0 +1,204 @@
+			// ── Roles / Status views: stage profiles, worktrees, activity and role admin ──
+			const ROLE_KIND_KEYS = { worker: 'roleKindWorker', reviewer: 'roleKindReviewer', tester: 'roleKindTester' }
+			const WORKTREE_TYPE_KEYS = { main: 'wtTypeMain', task: 'wtTypeTask', verify: 'wtTypeVerify', test: 'wtTypeTest', merge: 'wtTypeMerge', other: 'wtTypeOther' }
+			const ROLE_ERROR_KEYS = {
+				'missing-name': 'roleErrMissingName',
+				'invalid-role-name': 'roleErrName',
+				'invalid-role-profile': 'roleErrProfile',
+				'invalid-role-kind': 'roleErrKind',
+				'invalid-role-stage': 'roleErrStage',
+				'invalid-role-skills': 'roleErrSkills',
+				'invalid-role-context': 'roleErrContext',
+				'invalid-role-permissions': 'roleErrPermissions',
+				'invalid-role-prompt': 'roleErrPrompt',
+				'unknown-role-profile': 'roleErrUnknownProfile',
+				'stage-mismatch': 'roleErrStageMismatch',
+				'invalid-stage': 'roleErrStage',
+				'role-exists': 'roleErrExists',
+				'default-profile': 'roleErrDefaultProfile',
+				'unknown-role-instance': 'roleErrUnknownInstance',
+				'not-live': 'roleErrNotLive',
+				'roles-unavailable': 'roleErrUnavailable',
+				'user-only': 'roleErrUserOnly',
+				'invalid-role-variable': 'roleErrVariable',
+				'builtin-profile-readonly': 'roleErrBuiltinReadonly',
+				'builtin-profile-immutable': 'roleErrBuiltinReadonly',
+				'skills-unavailable': 'roleErrSkillsUnavailable',
+				'role-unsaved': 'roleErrUnsaved',
+				'action-timeout': 'roleErrActionTimeout',
+				'queue-timeout': 'roleErrQueueTimeout',
+				'action-abandoned': 'roleErrAbandoned',
+				'role-config-write-failed': 'roleErrWriteFailed',
+				'role-ensure-failed': 'roleErrEnsureFailed',
+			}
+
+			function roleKindLabel(kind, t) {
+				const key = ROLE_KIND_KEYS[kind]
+				return key === undefined ? String(kind === undefined || kind === null ? '—' : kind) : t(key)
+			}
+
+			function worktreeTypeLabel(type, t) {
+				const key = WORKTREE_TYPE_KEYS[type]
+				return key === undefined ? String(type === undefined || type === null ? 'other' : type) : t(key)
+			}
+
+			/** Agent events carry the agent's name; host/system events never do. */
+			function actorLabel(entry, t) {
+				if (entry.actor === 'agent') {
+					return typeof entry.actorName === 'string' && entry.actorName !== '' ? entry.actorName : t('statusActorAgent')
+				}
+				if (entry.actor === 'host') return t('statusActorHost')
+				return t('statusActorSystem')
+			}
+
+			function roleErrorText(payload, t) {
+				if (payload === null || payload === undefined) return ''
+				const code = typeof payload.code === 'string' ? payload.code : ''
+				const key = ROLE_ERROR_KEYS[code]
+				const label = key === undefined ? (code === '' ? t('error') : code) : t(key)
+				const message = typeof payload.message === 'string' && payload.message !== '' ? ' — ' + payload.message : ''
+				return label + message
+			}
+
+			async function copyToClipboard(value) {
+				try {
+					if (typeof navigator !== 'undefined' && navigator !== null && navigator.clipboard !== undefined && navigator.clipboard !== null && typeof navigator.clipboard.writeText === 'function') {
+						await navigator.clipboard.writeText(value)
+						return true
+					}
+				} catch (_error) {}
+				return false
+			}
+
+			function tcSplitList(value) {
+				return String(value === undefined || value === null ? '' : value)
+					.split(',')
+					.map(function (part) { return part.trim() })
+					.filter(function (part) { return part !== '' })
+			}
+
+			/* ROLE_CREATE_FORM_MODULE */
+			function roleResultBanner(result, t) {
+				if (result === null || result === undefined) return null
+				const payload = result.payload
+				if (result.ok !== true) {
+					return h('div', { className: 'gbt-banner', 'data-tone': 'error', 'data-role-result': 'error' }, t('roleActionFailed') + ': ' + roleErrorText(payload, t))
+				}
+				const parts = []
+				if (payload !== null && payload !== undefined) {
+					if (Array.isArray(payload.drained) && payload.drained.length > 0) parts.push(t('roleDrained') + ': ' + payload.drained.join(', '))
+					if (Array.isArray(payload.created) && payload.created.length > 0) parts.push(t('roleCreated') + ': ' + payload.created.map(function (entry) { return entry.name }).join(', '))
+					if (Array.isArray(payload.replaced) && payload.replaced.length > 0) parts.push(t('roleReplaced') + ': ' + payload.replaced.map(function (entry) { return typeof entry === 'string' ? entry : String(entry.name) }).join(', '))
+					if (Array.isArray(payload.reused) && payload.reused.length > 0) parts.push(t('roleReused') + ': ' + payload.reused.join(', '))
+					if (typeof payload.source === 'string') parts.push(t('roleSource') + ': ' + payload.source)
+					const waited = payload.waited === undefined || payload.waited === null ? null : payload.waited
+					if (waited !== null) {
+						parts.push(t('roleWaited') + ': ' + String(waited.waitedMs) + 'ms')
+						if (waited.timedOut === true) parts.push(t('roleTimedOut'))
+						const waiting = Array.isArray(waited.waiting) ? waited.waiting : []
+						if (waiting.length > 0) parts.push(t('roleWaiting') + ': ' + waiting.map(function (entry) { return typeof entry === 'string' ? entry : entry.name }).join(', '))
+					}
+					if (Array.isArray(payload.ensured)) {
+						parts.push(t('roleCreated') + ': ' + String(payload.ensured.length))
+						const failed = payload.ensured.filter(function (entry) {
+							return entry !== null && entry !== undefined && entry.result !== null && entry.result !== undefined && entry.result.ok !== true
+						})
+						if (failed.length > 0) {
+							parts.push(t('roleActionFailed') + ': ' + failed.map(function (entry) { return String(entry.kind) + ': ' + roleErrorText(entry.result, t) }).join('; '))
+						}
+					}
+				}
+				if (parts.length === 0) return null
+				return h('div', { className: 'gbt-banner', 'data-tone': 'info', 'data-role-result': 'ok' }, parts.join(' · '))
+			}
+
+			/** One grouped card section with a title row. */
+			/** Horizontal scrolling wrapper so narrow screens scroll, not squash. */
+			function tableWrap(key, table) {
+				return h('div', { key: key, className: 'gbt-tablewrap' }, table)
+			}
+
+			/**
+			 * The context editor's state, module-level for the same reason the panel
+			 * keeps its view: the main slot unmounts on a view switch, and a
+			 * half-finished fork draft or a skills selection must survive. It is
+			 * deliberately not React state, so a button click mutates it and forces a
+			 * re-render.
+			 */
+			const roleEditorState = {
+				kind: 'worker',
+				draft: null,
+				selected: null,
+				saved: null,
+				used: new Set(),
+				skillsOpen: false,
+				skills: null,
+				skillsError: null,
+				skillsSelected: new Set(),
+				applySkipped: false,
+				notice: null,
+				// The injected-text preview the host returned for the current identity,
+				// the identity it belongs to and the in-flight/failed state around it.
+				preview: null,
+				previewKey: null,
+				previewPending: false,
+				previewError: null,
+				previewTaskId: '',
+			}
+
+			const ROLE_EDITOR_KINDS = ['worker', 'tester', 'reviewer']
+			const ROLE_EDITOR_STAGES = { worker: 'implement', reviewer: 'review', tester: 'test' }
+
+			/** The profile bound to a kind's stage, mirroring schema.profileForKind. */
+			function roleBoundProfile(config, kind) {
+				if (config === null || config === undefined) return null
+				const profiles = config.profiles !== null && config.profiles !== undefined && typeof config.profiles === 'object' ? config.profiles : {}
+				const stages = config.stages !== null && config.stages !== undefined && typeof config.stages === 'object' ? config.stages : {}
+				const stage = ROLE_EDITOR_STAGES[kind]
+				const bound = stages[stage]
+				if (typeof bound === 'string' && profiles[bound] !== undefined && profiles[bound].stage === stage) return profiles[bound]
+				return profiles[kind] === undefined ? null : profiles[kind]
+			}
+
+			/** The profiles a kind's identity selector offers: the stage's owners. */
+			function roleSelectableProfiles(config, kind) {
+				if (config === null || config === undefined) return []
+				const profiles = config.profiles !== null && config.profiles !== undefined && typeof config.profiles === 'object' ? config.profiles : {}
+				const stage = ROLE_EDITOR_STAGES[kind]
+				return Object.keys(profiles).filter(function (name) {
+					const profile = profiles[name]
+					return profile !== null && profile !== undefined && profile.stage === stage
+				})
+			}
+
+			/** Only the profile fields a fork copies; the source is never written. */
+			function roleProfileCopy(profile) {
+				return {
+					role: profile.role,
+					stage: profile.stage,
+					skills: (Array.isArray(profile.skills) ? profile.skills : []).slice(),
+					context: profile.context || 'fresh',
+					permissions: (Array.isArray(profile.permissions) ? profile.permissions : []).slice(),
+					prompt: typeof profile.prompt === 'string' ? profile.prompt : '',
+				}
+			}
+
+			/**
+			 * The role context editor — the whole Roles tab. The host owns the
+			 * prompt area is TWO columns: the raw prompt (editable for a custom
+			 * profile, read-only for a built-in one) on the left and the exact text
+			 * the host injects on the right, fetched from the host's rolesPreview so
+			 * it is the real brief builder output, never panel copy. The identity row
+			 * owns the profile selection and the stage binding; the kind's instances
+			 * live in a compact block inside the same card.
+			 */
+			/* ROLES_EDITOR_MODULE */
+			/* ROLES_VIEW_MODULE */
+			/** Status page UI state that must survive a re-mount (view switch, polling). */
+			const statusUiState = { showAll: false, session: null, copied: null }
+
+			/** T-143: worktree cleanup survives a view switch / poll (module store). */
+			const worktreeCleanupUi = { preflight: null, pending: false, executing: false, result: null, forceConfirm: null, selected: {} }
+			/* STATUS_VIEW_MODULE */
+
+			/** Status page, direction A: one summary line, three narrow cards, a full-width activity card. */

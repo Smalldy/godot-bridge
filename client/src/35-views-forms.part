@@ -1,0 +1,58 @@
+			/* TASK_FORM_MODULE */
+			/* SETTINGS_FORM_MODULE */
+			/* SETTINGS_PAGE_MODULE */
+			function projectSourceKey(snapshot) {
+				if (snapshot === null || snapshot === undefined) return null
+				const from = snapshot.resolvedFrom
+				if (from === 'session') return 'session'
+				if (from === 'registry') return 'registry'
+				if (from === 'panel' || from === 'explicit' || from === 'manual') return 'manual'
+				return null
+			}
+
+			function projectSourceLabel(key, t) {
+				if (key === 'session') return t('projectSourceSession')
+				if (key === 'registry') return t('projectSourceRegistry')
+				if (key === 'manual') return t('projectSourceManual')
+				return null
+			}
+
+			/**
+			 * The session project when it is NOT the one the panel shows. A hand-pinned
+			 * path would otherwise silently split the GUI from the project the session
+			 * (and the scheduler) drives — the exact split T-90 exists to surface.
+			 */
+			function projectMismatchOf(snapshot) {
+				if (snapshot === null || snapshot === undefined) return null
+				const shown = typeof snapshot.projectRoot === 'string' && snapshot.projectRoot !== '' ? snapshot.projectRoot : snapshot.project
+				const session = typeof snapshot.sessionProject === 'string' && snapshot.sessionProject !== '' ? snapshot.sessionProject : null
+				if (typeof shown !== 'string' || shown === '' || session === null) return null
+				return tcSameProject(shown, session) ? null : session
+			}
+
+			// The main slot unmounts when the user switches to the chat panel. React
+			// state alone therefore resets to the board on return; this object lives in
+			// the views closure (one per plugin activation) and carries the view and
+			// selected task across that remount. Modals are deliberately not here.
+			const panelState = { view: 'board', selectedId: null, doneAllOpen: false, doneAllArchived: false }
+			// The project dialog's draft: "use current project" fills this so a re-render
+			// (or a reopened dialog) keeps the value the Host resolved.
+			const projectFormState = { value: null }
+			/* PROJECT_FORM_MODULE */
+			// The drawer's list state lives here (not only in React state) so the
+			// fetches that resolve between renders are visible to the next one; a
+			// state counter still drives the real React re-render.
+			const doneAllState = { items: [], next: null, loading: true, error: false, failedMore: false, query: '', loadedQuery: null, token: 0, busy: false }
+			/* DONE_ALL_MODULE */
+			function doneAllReset() {
+				doneAllState.items = []
+				doneAllState.next = null
+				doneAllState.loading = true
+				doneAllState.error = false
+				doneAllState.failedMore = false
+				doneAllState.query = ''
+				doneAllState.loadedQuery = null
+				doneAllState.busy = false
+				doneAllState.token += 1
+			}
+

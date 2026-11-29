@@ -1,0 +1,98 @@
+
+
+			function Modal(props) {
+				return h(
+					'div',
+					{ className: 'gbt-overlay', onClick: function (event) { if (event.target === event.currentTarget) props.onClose() } },
+					h(
+						'div',
+						{ className: 'gbt-modal', role: 'dialog', 'aria-modal': 'true' },
+						h(
+							'div',
+							{ className: 'gbt-modalhead' },
+							h('h2', null, props.title),
+							h('button', { type: 'button', className: 'gbt-iconbtn', onClick: props.onClose, 'aria-label': props.t('close') }, '×'),
+						),
+						props.children,
+					),
+				)
+			}
+
+			/** The label the host tool writes for an agent: session- stripped, non-alphanumerics removed, 8 chars. */
+			function agentToolLabel(member) {
+				const raw = typeof member.session === 'string' && member.session !== '' ? member.session : typeof member.id === 'string' ? member.id : ''
+				return String(raw).replace(/^session-/, '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+			}
+
+			/** Prefer the name the host wrote (byName); otherwise resolve the label against
+			 * the roster; an unresolved id shows as 成员 <label>, never a bare @. */
+			function actorDisplay(by, byName, roster, t, fallbackKey) {
+				// An old host wrote the tool label (@xxxxxxxx) into byName: it is NOT a
+				// name, so it goes through the role-word fallback instead of rendering.
+				if (typeof byName === 'string' && byName !== '') {
+					if (byName.charAt(0) !== '@') return byName
+					const label = byName.slice(1).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+					const role = typeof fallbackKey === 'string' && fallbackKey !== '' ? t(fallbackKey) : ''
+					if (role !== '') return label === '' ? role : role + ' ' + label
+					// A degenerate '@' byName carries no id at all: show the bare word, never '@'.
+					return label === '' ? t('actorUnknown').replace(' {id}', '') : t('actorUnknown').replace('{id}', label)
+				}
+				const resolved = resolveAgentName(by, roster, t)
+				if (typeof resolved === 'string' && resolved.charAt(0) === '@') {
+					const label = resolved.slice(1).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+					const role = typeof fallbackKey === 'string' && fallbackKey !== '' ? t(fallbackKey) : ''
+					if (role !== '') return label === '' ? role : role + ' ' + label
+					return t('actorUnknown').replace('{id}', label === '' ? resolved : label)
+				}
+				return resolved
+			}
+
+			/** The actor that merged this task, from its merge/done history entry. */
+			function mergeActorOf(task) {
+				const hist = Array.isArray(task === null || task === undefined ? null : task.history) ? task.history : []
+				const hit = hist.filter(function (entry) {
+					const note = typeof entry.note === 'string' ? entry.note : ''
+					return (entry.to === 'done' && note.indexOf('merged') >= 0) || note.indexOf('merged as') === 0
+				})[0]
+				return hit === undefined ? null : { by: hit.by, byName: hit.byName }
+			}
+
+			/** Structured test summary: 通过 · exit 0 · 21s (no evidence text). */
+			function testSummaryText(test, review, t, verdict) {
+				if (test === null || test === undefined) return ''
+				const effective = verdict === 'passed' || verdict === 'failed' ? verdict : test.status
+				const passed = effective === 'passed'
+				const label = passed ? t('statusResultPassed') : t('detailHostCheckFailed')
+				const hostCheck = typeof test.hostCheck === 'object' && test.hostCheck !== null ? test.hostCheck : null
+				const parts = [label]
+				if (hostCheck !== null) parts.push('exit ' + String(hostCheck.exitCode === null || hostCheck.exitCode === undefined ? '—' : hostCheck.exitCode))
+				const duration = hostCheck !== null && Number.isFinite(hostCheck.durationMs) ? hostCheck.durationMs : null
+				if (duration !== null) parts.push(String(Math.max(1, Math.round(duration / 1000))) + 's')
+				else if (review !== null && review !== undefined && typeof review.at === 'string' && typeof test.at === 'string') {
+					const ms = new Date(test.at).getTime() - new Date(review.at).getTime()
+					if (Number.isFinite(ms) && ms > 0) parts.push(t('detailTestDuration') + ' ' + String(Math.max(1, Math.round(ms / 1000))) + 's')
+				}
+				return parts.join(' · ')
+			}
+
+			/** Map an @label / @session id to the roster member name; unresolved values stay verbatim. */
+			function resolveAgentName(value, roster, t) {
+				if (typeof value !== 'string' || value === '') return '—'
+				if (value === '@user' || value === 'user') return t('statusYou')
+				if (value.charAt(0) !== '@') {
+					const bare = roster.filter(function (member) {
+						return member.name === value || member.kind === value || member.id === value || agentToolLabel(member) === value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+					})[0]
+					return bare === undefined ? value : typeof bare.name === 'string' && bare.name !== '' ? bare.name : value
+				}
+				const id = value.slice(1)
+				const idKey = id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+				const hit = roster.filter(function (member) {
+					return agentToolLabel(member) === idKey || member.name === id || member.kind === id || member.id === id || member.id === value
+				})[0]
+				return hit === undefined ? value : typeof hit.name === 'string' && hit.name !== '' ? hit.name : value
+			}
+
+			/** Detail-page disclosure state that must survive a re-mount. */
+			const detailUiState = { evidence: false, spec: false }
+

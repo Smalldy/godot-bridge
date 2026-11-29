@@ -1,0 +1,144 @@
+		}
+
+		// T-205: the plugin settings card and the task center's settings entry both
+		// mount the SAME page (the SettingsPage view). The card only supplies what
+		// the page needs: the shared task store (the CURRENT project, never a
+		// last-active fallback), the engine path's config scope and the browser
+		// theme preference. The page, its theme rail and its footer live in
+		// client/src/views/settings-page.cjs.
+
+		return {
+			/** Cordis services this browser half needs; slots is mandatory here. */
+			inject: ['slots', 'locale'],
+			apply(ctx) {
+				// T-99: the session resolver asks this context for the Host's own
+				// services (uiWorkspace / uiSession) at request time.
+				tcHostContext = ctx
+				// T-205: ONE store and ONE views instance per activation. The panel
+				// and the plugin card therefore read and write the same project and
+				// the same settings; neither resolves a project of its own.
+				const store = createTaskStore(ctx.locale.bind(TC_NS))
+				const views = createTaskCenterViews(ctx, store)
+				// The panel and the shared settings page (including the bundle card)
+				// speak the task center namespace. Register it before the card slot is
+				// offered so the slot's declared locale always resolves. The agent tab
+				// below ships its own small namespace next to its component.
+				ctx.effect(
+					() => ctx.locale.register(TC_NS, TC_DICT),
+					'godot-bridge: task center dictionaries',
+				)
+				// The card opens on the engine path its bundle has always configured;
+				// the other themes are one click away in the same page.
+				ctx.inject(['configForms'], (forms) => {
+					const scope = forms.configForms.get(ENTRY_NS)
+					// T-205: one component for both entry points — the bundle card is
+					// the settings page in card mode, over the same store and scope.
+					const SettingsCard = views.createSettingsCard({ store: store, engineScope: scope, locale: ctx.locale, ns: TC_NS })
+					ctx.slots.inject('plugins.bundle.config', () =>
+						ctx.slots.register(
+							{ name: 'plugins.bundle.config', key: 'godot-bridge', locale: TC_NS },
+							SettingsCard,
+						),
+					)
+				})
+				// T-209: the native right-sidebar agent tab. The sidebar services are
+				// OPTIONAL: a shell without them never runs this callback, the
+				// card/detail entry stays hidden (the module handle reports
+				// unavailable), and a host that rejects the registration must not take
+				// the panel down with it.
+				// T-212: the same sidebar injection also waits for uiWorkspace, the
+				// service the tab body asks to switch the main view to the subagent's
+				// conversation. The tab module treats it as optional too: a mount
+				// without it still renders the overview and simply omits the action.
+				ctx.effect(() => ctx.locale.register(AGENT_TAB_NS, AGENT_TAB_COPY), 'godot-bridge: agent tab copy')
+				ctx.inject(['sidebarRight', 'sidebarRightTabs', 'uiWorkspace'], (scoped) => {
+					const tab = createAgentSidebarView({
+						React: React,
+						h: h,
+						tcAgentTreeOf: tcAgentTreeOf,
+						tcPhaseLabel: tcPhaseLabel,
+						tcAgo: tcAgo,
+						tcAgentStatusKey: tcAgentStatusKey,
+					})
+					return tab.mount(scoped, {
+						slots: ctx.slots,
+						store: store,
+						locale: ctx.locale,
+						ns: AGENT_TAB_NS,
+						taskNs: TC_NS,
+						// Explicit even though the module can read the scope: this is the
+						// service the overview's "open subagent conversation" action uses.
+						uiWorkspace: scoped === null || scoped === undefined ? null : scoped.uiWorkspace,
+					})
+				})
+				ctx.effect(() => {
+					const style = document.createElement('style')
+					style.setAttribute('data-plugin', 'godot-bridge')
+					style.setAttribute('data-plugin-css', 'godot-bridge/task-center.css')
+					style.textContent = TC_CSS + AGENT_TAB_CSS
+					document.head.appendChild(style)
+					return () => {
+						style.remove()
+					}
+				}, 'godot-bridge: task center styles')
+				ctx.effect(() => {
+					// T-99: when the Host switches the session it shows, follow it at once
+					// instead of waiting for the next poll. A shell without the service
+					// simply never fires this; the poll still picks the session up.
+					ctx.inject(['uiWorkspace'], (scoped) => {
+						const workspace = scoped === null || scoped === undefined ? null : scoped.uiWorkspace
+						const selection = workspace === null || workspace === undefined ? null : workspace.selection
+						if (selection === null || selection === undefined || typeof selection.subscribe !== 'function') return
+						let seen = tcSessionIdInfo().id
+						ctx.effect(
+							() =>
+								selection.subscribe(() => {
+									const next = tcSessionIdInfo().id
+									if (next === seen) return
+									seen = next
+									void store.load()
+								}),
+							'godot-bridge: follow the host session',
+						)
+					})
+					const dropGlyph = ctx.slots.inject('sidebar.panellist', () =>
+						ctx.slots.register(
+							{
+								name: 'sidebar.panellist',
+								id: 'task-center',
+								order: 30,
+								label: () => ctx.locale.bind(TC_NS)('nav'),
+								locale: TC_NS,
+							},
+							views.Glyph,
+						),
+					)
+					const dropPanel = ctx.slots.inject('main', () =>
+						ctx.slots.register({ name: 'main', key: 'task-center', locale: TC_NS }, views.TaskCenter),
+					)
+					// T-208: the conversation-page entry. 'shell.overlay' is a LIST slot
+					// (the usage overlay already occupies it), so this is a separate
+					// registration with its own id; order 120 sits after that plugin's
+					// 100 instead of colliding with it. The chip renders nothing while
+					// no decision is pending.
+					const dropOverlay = ctx.slots.inject('shell.overlay', () =>
+						ctx.slots.register(
+							{
+								name: 'shell.overlay',
+								id: 'godot-bridge-decisions',
+								order: 120,
+								locale: TC_NS,
+							},
+							views.DecisionOverlay,
+						),
+					)
+					return () => {
+						dropGlyph()
+						dropPanel()
+						dropOverlay()
+					}
+				}, 'godot-bridge: task center panel')
+			},
+		}
+	},
+})

@@ -5,6 +5,25 @@
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
 [![Listed on DSH Directory](https://dsh.directory/badges/listed.svg)](https://dsh.directory/plugins/smalldy/godot-bridge)
 
+## What it is
+
+GodotBridge is a native **DeepSeek Harness (DSH)** plugin for AI-assisted game development. It ships as two components:
+
+- **GodotBridge** connects to a running **Godot 4.x** game through its in-game TCP server, so the agent can inspect the current frame, operate the game, and verify changes. It also creates and edits project scripts, scenes, resources, settings, and headless export operations.
+- **Task Center** builds on DSH's native agent teams and turns a request into a task pipeline: requirement alignment, implementation, independent review, independent testing, and merge. Each task runs in its own git worktree with dependency ordering and file locks, so unrelated tasks can run in parallel without overwriting each other.
+
+Activate the task center in chat with:
+
+```text
+/godot-bridge-task-center-init
+```
+
+Then align the requirement with the agent and create a development or investigation card. A completed card is reviewed and tested independently before the host merges it; if the target moves or a conflict appears, the candidate is rebuilt and retested instead of being merged stale.
+
+GodotBridge is open source on GitHub and listed in the DSH plugin market. The task center itself is developed through the task center.
+
+### Under the hood
+
 Native **DeepSeek Harness (DSH)** plugin that launches and drives a running **Godot 4.x** game through its in-game TCP interaction server — replacing the [`godot-mcp`](https://github.com/tugcantopaloglu/godot-mcp) MCP server with first-class agent tools.
 
 No MCP protocol, no Python server, no editor addon. The game side is untouched: `McpInteractionServer` (the `mcp_interaction_server.gd` autoload) already listens on `127.0.0.1:9090` and speaks newline-delimited JSON — godot-bridge speaks the same protocol natively from inside the DSH host.
@@ -21,7 +40,7 @@ No MCP protocol, no Python server, no editor addon. The game side is untouched: 
 | `godot_command` | all `game_*` (~105) | Send any interaction-server command: `get_scene_tree`, `get_ui_elements`, `eval`, `get/set_property`, `call_method`, `click`, `key_press`, `screenshot`, `raycast`, `serialize_state`, `ui_*`, … |
 | `godot_screenshot` | `game_screenshot` | Viewport capture as base64 PNG |
 | `godot_ping` | — | Probe whether the game answers on 9090 (also reports installed/latest plugin version, and `responsive:false` when the port accepts but never answers) |
-| `godot_set_engine_path` | — | Persist the Godot engine executable path into the plugin's config (the model asks the user for it, then saves it here; hot-reloaded — reports `persisted: 'profile-patch'` on DSH 0.2.x, `'settings'` on the legacy path) |
+| `godot_set_engine_path` | — | Persist the Godot engine executable path into the plugin's config (the model asks the user for it, then saves it here; hot-reloaded — reports `persisted: 'profile-patch'`) |
 | `godot_headless_op` | `read_scene`, `modify_scene_node`, `remove_scene_node`, `attach_script`, `create_resource`, `save_scene`, `create_scene`, `add_node`, `get_uid`, `manage_scene_signals`, … | Headless static operations (`godot --headless --script godot_operations.gd`): 16 ops, no running game needed |
 | `godot_run_headless` | — | Bounded **non-interactive** run of the project, a scene, or a test script (`godot --headless --path … [--quit-after N] [--script …]`) through the unconfined subprocess service; returns stdout/stderr and flags a sandbox-crash diagnosis |
 | `godot_validate_script` | `validate_script` | Headless GDScript compile-check via `validate_script.gd` → `{valid, errors}` |
@@ -35,67 +54,102 @@ No MCP protocol, no Python server, no editor addon. The game side is untouched: 
 
 The remaining godot-mcp tools were implemented in the MCP server's own Node process: pure file/editor operations are covered by DSH's native file tools, while a handful carry **Godot-specific write logic** (`manage_input_map`, `manage_export_presets`, `modify_project_settings`, project/script templates) that a generic edit replaces only with format knowledge — see [COVERAGE.md](COVERAGE.md) for the full breakdown.
 
-## How it works
+## Task Center
 
-```
-DSH session
-  └─ godot-bridge (Host plugin)
-       ├─ godot_run_project ──────► subprocess.spawn(Godot -d --path <project>)
-       ├─ godot_get_debug_output ─► collect-mode output (incremental offsets)
-       └─ godot_command / godot_screenshot / godot_ping
-            └─ subprocess.spawn(node -e <bridge> <command> <paramsJson>)
-                 └─ TCP 127.0.0.1:9090 ◄── in-game McpInteractionServer autoload
+Task Center is the user-facing half of the plugin. **You do not call `task_center` yourself; the agent does.** Your workflow is:
+
+1. In chat, activate it with `/godot-bridge-task-center-init`.
+2. Describe the goal, acceptance criteria, and any files or modules involved.
+3. Ask the agent to create a **development** or **investigation** card.
+4. When the start request appears, approve it. Then follow the card in the panel; review, testing, and merge run automatically.
+
+A development card works in its own git worktree, honors dependencies, and takes file locks so unrelated cards can run in parallel without overwriting each other. An investigation card delivers a report instead of code. If the target moves or a merge conflict appears, the candidate is rebuilt and retested rather than merged stale.
+
+### How entry works (agent-side)
+
+The panel's current project is bound **per session**: `/state`, `/task`, `/list` and every action carry `?session=<id>`, and the Host reads only that session's binding (`state.sessionRootOf(id)` is the single reader — there is no process-global project slot). A request without a session id is unbound and never borrows another session's project.
+
+The same package mounts a second component row, `godot-bridge/task-center`: a project task board, a phase-driven dispatcher with independent review and testing, file locks, a role system, and a centre-column GUI panel (sidebar entry "Tasks").
+
+When the agent enters a project, it calls `task_center { action: "onboard" }` itself. That resolves the project root (an explicit path, else the session workspace walked up), checks the git/Godot markers, binds the board, bootstraps a missing Team, and answers a short brief plus one `next` step. It adapts to both a fresh project (a `project.godot` before `git init`) and an existing board (blockers, a pending approval), never guesses a path, never creates a card and never starts dispatch; if nothing is found it asks for a path.
+
+```js
+// Agent-side call; users do not type this.
+task_center { action: "onboard" }
 ```
 
-- The in-game protocol (`{command, params, id}` + newline) is **identical** to godot-mcp, so the game side and any existing workflows keep working.
-- Each command spawns a one-shot `node -e` bridge that connects, sends one line, prints the first response line, and exits. The game server is single-connection/single-command (`_busy`), so short-lived connections are a perfect fit.
-- Spawning uses the harness's raw `subprocess` service (not the sandboxed shell executor), so Godot can write its `user://` files without the DSH file sandbox killing it (see Pitfalls).
+
+### How it works
+
+A development card runs in its own git worktree, honors `dependsOn`, and locks its declared write files. Unrelated cards can run in parallel; dependent cards wait until the previous card is done and merged. Review and testing are independent roles; the host merges only a tested candidate. If the target moves after testing, the candidate is rebuilt and retested. Investigation cards deliver a report instead of code.
+
+For the detailed state machine, board schema, action API, role system and harness internals, see [Task Center internals](docs/TASK-CENTER.md).
+
+### Known limitations
+
+- **Status-page session rows copy the session id.** To open a conversation, use the agent sidebar's **Open conversation** action (or open the task card's sidebar tab and use its **Open conversation** button); both switch the host to that session.
+- Godot must be launched through the `godot_*` tools, not through the shell tools; see [Troubleshooting](docs/TROUBLESHOOTING.md).
+- A merge is recorded only when the target ref actually advanced; a mismatch stays in testing with `target-not-advanced` and must be reopened or repaired.
+- A card whose previous executor is alive and refuses to be interrupted stays `pending` for triage; the `already-dispatched` refusal consumes neither an attempt nor an interruption.
+- Historical test events read exit code and duration from the latest test record (the board keeps only the current round), so an older failure row can show numbers from a later round. The verdict label and the failed round's note remain its own.
+
 
 ## Requirements
 
-- DeepSeek Harness (a session with a host runtime)
+- **DSH 0.2.2-rc.2 or newer** on Desktop or Web (the named-subagent / AgentTeam refactor is the minimum); CLI-only sessions are not supported
 - A Godot 4.x project with the `McpInteractionServer` autoload registered. If your project does not have it yet, copy `plugin/mcp_interaction_server.gd` to the project root and register it as an autoload named `McpInteractionServer` (godot-mcp projects already have this). **`godot_run_project` also auto-installs it when missing** (copies the vendored file into `autoload/` and registers it in `project.godot`), so no manual setup is needed — and non-Godot projects are completely unaffected.
 - `node` on PATH
-- Godot executable — resolved in this order: the `godot_path` tool argument → the **`godotPath` plugin setting** (the config of the `tool-godot-bridge` row: the `Godot engine path` field on the godot-bridge card's Plugins page on DSH 0.2.x, the `godot_set_engine_path` tool, or the plugin settings section on 0.1.x) → the `godot` command on PATH. Nothing to configure when `godot` is on PATH; otherwise set your engine path (the plugin author does not preset it — Godot is a portable exe that can live anywhere). Use the **real exe full path**, never a version-manager shim (see Pitfalls).
+- DSH Agent Teams services (worker / reviewer / tester provisioning). Without them, task cards stay pending and report the missing service explicitly.
+- Godot executable — resolved in this order: the `godot_path` tool argument → the **`godotPath` plugin setting** (the config of the `tool-godot-bridge` row: the `Godot engine path` field on the godot-bridge card's Plugins page, or the `godot_set_engine_path` tool) → the `godot` command on PATH. Nothing to configure when `godot` is on PATH; otherwise set your engine path (the plugin author does not preset it — Godot is a portable exe that can live anywhere). Use the **real exe full path**, never a version-manager shim; see [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## Install
 
-**Recommended — one command** (requires the `dsh` CLI):
+GodotBridge is supported in **DSH Desktop** and **DSH Web**. It is not supported in CLI-only sessions.
+
+### Desktop
+
+Open the DSH plugin market, search for `godot-bridge`, install it, and restart DSH. No command line is needed.
+
+### DSH Web
+
+Add the bundle to the Web profile:
 
 ```sh
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-`dsh plugin` is a pnpm forwarder: it installs the package into the profile's `node_modules` and — because the package declares `dsh.bundle` (its `cordis.patch.yml` inserts the `tool-godot-bridge` row) — appends it to the profile's `dsh.profile.bundles` layer list. The `web` profile is the standard one the Web app already boots from, so this simply adds the tools to standard mode — **no new profile is created**. After a restart, the seventeen `godot_*` tools are available in every session on that profile. Listed in the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) community registry (topic: `dsh-plugin`).
+This is the **Web-profile command**, not a generic CLI install. `dsh plugin` is a pnpm forwarder: it installs the package into the profile's `node_modules` and — because the package declares `dsh.bundle` (its `cordis.patch.yml` inserts the `tool-godot-bridge` row) — appends it to the profile's `dsh.profile.bundles` layer list. The `web` profile is the standard one the Web app boots from, so this adds the tools to standard mode without creating a new profile. After a restart, the seventeen `godot_*` tools are available in every session on that profile. Listed in the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) community registry (topic: `dsh-plugin`).
 
-The same command installs a local checkout or tarball (`dsh plugin --profile web add ./path/to/godot-bridge`).
+On Web, the same command also installs a local checkout or tarball (`dsh plugin --profile web add ./path/to/godot-bridge`).
 
 > The plugin is a standard DSH bundle module: it imports `defineTool` from `@deepseek-ai/dsh-tools` and registers via `ctx.tools.register`. It must be installed through the bundle mechanism above. DSH supplies `@deepseek-ai/*` from its own installation through the launcher's runtime resolution: a package installed into the profile resolves them automatically, while a `link:`/symlinked checkout does so only for the names it declares in its own `peerDependencies` (godot-bridge ≥ 0.1.8 declares them — see [DSH 0.2+ compatibility](#dsh-02-compatibility-and-troubleshooting)). Do not copy the file into a user agent preset (`~/.dsh/.agent-presets/...`); that location is outside every resolution scope and cannot resolve `@deepseek-ai/dsh-tools`.
 
 ### Uninstall
 
-```sh
-dsh plugin --profile web remove godot-bridge
-```
+- **Desktop:** remove `godot-bridge` from the DSH plugin market.
+- **DSH Web:**
+  ```sh
+  dsh plugin --profile web remove godot-bridge
+  ```
 
-Removes the package and its `godot-bridge` bundle layer from the profile — after a restart the seventeen `godot_*` tools are gone from sessions on that profile. The standard `web` profile itself is untouched (this never creates or removes a profile). Stop any running game first with `godot_stop_project`; the plugin's unload cleanup also terminates a Godot child it started. Reinstall any time with the `add` command above.
+Removes the package and its `godot-bridge` bundle layer from the profile — after a restart the seventeen `godot_*` tools are gone from sessions on that profile. The standard `web` profile itself is untouched (this never creates or removes a profile). Stop any running game first with `godot_stop_project`; the plugin's unload cleanup also terminates a Godot child it started. Reinstall any time with the Web `add` command above, or from the Desktop market.
 
-## DSH 0.2+ compatibility and troubleshooting
+## DSH 0.2.2+ compatibility and troubleshooting
 
-DSH 0.2 replaced the old physical module-fallback layer with an in-process **runtime resolution** that the launcher installs into Node's ESM and CommonJS resolvers. The resolver decides, per importing module, whether a bare `@deepseek-ai/*` specifier is routed to the installation's own copy — which is what a plugin importing harness packages depends on:
+The minimum is **DSH 0.2.2-rc.2**: it introduced the named, multi-level subagent model and the per-session AgentTeam that the task center uses. DSH 0.2 replaced the old physical module-fallback layer with an in-process **runtime resolution** that the launcher installs into Node's ESM and CommonJS resolvers. The resolver decides, per importing module, whether a bare `@deepseek-ai/*` specifier is routed to the installation's own copy — which is what a plugin importing harness packages depends on:
 
 - **Installed inside the profile** (`dsh plugin add github:…`, a tarball, or any copy under `$DSH_HOME/profiles/<name>/node_modules`): harness packages resolve from the installation automatically. Nothing to declare.
-- **Installed as a `link:` dependency** (a symlinked local checkout): the plugin's real path lives outside the profiles tree, and Node's ESM loader resolves symlinks before importing. Such a *linked root* gets harness packages routed **only for names the plugin declares in its own `peerDependencies`** — the resolver reads `peerDependencies` keys, not `dependencies`. godot-bridge ≥ 0.1.8 declares `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery`, both marked optional so pnpm never tries to install harness packages from the registry.
+- **Installed as a `link:` dependency** (a symlinked local checkout): the plugin's real path lives outside the profiles tree, and Node's ESM loader resolves symlinks before importing. Such a *linked root* gets harness packages routed **only for names the plugin declares in its own `peerDependencies`** — the resolver reads `peerDependencies` keys, not `dependencies`. godot-bridge 0.3.0 declares `@deepseek-ai/dsh-tools` and `@deepseek-ai/schemastery`, both marked optional so pnpm never tries to install harness packages from the registry.
 
 ### Symptoms
 
 | Symptom | What it means | What to do |
 | --- | --- | --- |
-| All seventeen `godot_*` tools are missing and the launcher log shows `ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/dsh-tools' imported from …/godot-bridge.mjs` | Harness packages were not routed to the installation copy. For a `link:` install this is a missing `peerDependencies` entry (the 0.1.7-and-earlier failure mode) | Update to godot-bridge ≥ 0.1.8, or install without a symlink (`dsh plugin … add ./godot-bridge-<version>.tgz`) |
+| All seventeen `godot_*` tools are missing and the launcher log shows `ERR_MODULE_NOT_FOUND: Cannot find package '@deepseek-ai/dsh-tools' imported from …/godot-bridge.mjs` | Harness packages were not routed to the installation copy. For a `link:` install this is a missing `peerDependencies` entry | Install without a symlink, or ensure `peerDependencies` includes the harness packages |
 | The launcher prints `dsh: skipping profile bundle "godot-bridge": …` and the plugin page lists an error | The declared DSH peer range does not match the running runtime version. A **missing** peer imposes no constraint, so it never produces this message | Update the plugin, or accept the risk explicitly: `dsh plugin --profile <profile> allow-version godot-bridge@<version> --dsh-version <runtime> --accept-risk` |
-| `godotPath` is absent from the plugin settings page and `godot_set_engine_path` says the settings service is unavailable | A pre-0.1.8 build on DSH 0.2.x, where the legacy `settings.register` API no longer exists | Update to godot-bridge ≥ 0.1.8 |
-| The **godot-bridge card** shows no `Godot engine path` field | The browser half that registers this bundle's configuration section (keyed slot `plugins.bundle.config`, keyed by the package name) is not loaded: this bundle's only row is switched off, the host was not restarted after the update, or the installed copy predates the browser half (≤ 0.1.8). On DSH 0.1.6–0.1.x the runtime has no settings-form service, so the field is absent there by design | Update to godot-bridge ≥ 0.2.0 and restart DSH — the update replaces the installed files, and the `dsh.client` scan is cached per Loader row until a restart. If the row is switched off, switch it on. Otherwise set the path with `godot_set_engine_path`, or add a `config:` block to the row (see [install](install.md#gui-field-on-dsh-02)) |
-| After upgrading from 0.1.x the tools run a **different Godot build** than the one configured | The pre-0.2 `settings.yaml` section is not migrated (DSH imports it by plugin entry id, and this row's id is `tool-godot-bridge`), so resolution fell back to `godot` on PATH — typically a version-manager shim | Nothing to do on godot-bridge ≥ 0.1.8: on first start the recorded value is written back automatically (only when the field is empty and the file still exists). If a warning names a dropped value instead, the restore did not take effect (the recorded path is gone, or the write was rejected) — set it again with `godot_set_engine_path` |
+| The **godot-bridge card** shows no `Godot engine path` field | The browser half that registers this bundle's configuration section (keyed slot `plugins.bundle.config`, keyed by the package name) is not loaded: the row is switched off, the host was not restarted after the update, or the installed copy predates the browser half | Update and restart DSH; if the row is switched off, switch it on; otherwise set the path with `godot_set_engine_path` or add a `config:` block to the row (see [install](install.md#gui-field-on-dsh-02)) |
+
+Upgrade note: the pre-0.2 `godot-bridge:` settings section is not migrated by entry id; if the `tool-godot-bridge` row has an empty `godotPath` and the old file still exists, the plugin writes that value back once, otherwise set it again with `godot_set_engine_path`.
 
 ### Verifying
 
@@ -130,20 +184,21 @@ godot_get_debug_output       # read the boot log
 godot_stop_project           # done
 ```
 
-Godot executable resolution: per-tool `godot_path` argument → the `godotPath` plugin setting (the `tool-godot-bridge` row's config: the `Godot engine path` field on the godot-bridge card's page on DSH 0.2.x, the `godot_set_engine_path` tool, or the plugin settings section on 0.1.x) → the `godot` command on PATH. Nothing to configure when `godot` is on PATH; otherwise set the engine path and point at the **real exe**, never a shim.
+Godot executable resolution: per-tool `godot_path` argument → the `godotPath` plugin setting (the `tool-godot-bridge` row's config: the `Godot engine path` field on the godot-bridge card's page, or the `godot_set_engine_path` tool) → the `godot` command on PATH. Nothing to configure when `godot` is on PATH; otherwise set the engine path and point at the **real exe**, never a shim.
 
-## Pitfalls (learned the hard way)
+## Further reading
 
-- **DSH file sandbox vs Godot `user://`**: launching Godot through the sandboxed shell executor (pwsh/bash tool) propagates a restricted token and Godot crashes at startup (`Failed to open 'user://logs/…'`, signal 11). godot-bridge spawns via the raw `subprocess` service, which is not file-confined — this is why it works.
-- **`node -e` argv**: with `node -e <script> <cmd> <json>`, extra args land at `process.argv[1]`/`[2]` (not `[2]`/`[3]`).
-- **eval in debug mode**: a compile error in `eval` code pauses the game at the debugger (same as godot-mcp). Use dynamic access (`p.get("global_position")`) to dodge static typing, and `godot_stop_project` + `godot_run_project` to recover.
-- **Real exe, not a version-manager shim**: a shim exits immediately and orphans the real Godot; process management misjudges it as dead.
+- [Task Center internals](docs/TASK-CENTER.md)
+- [Internals](docs/INTERNALS.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [HTTP action API](docs/API.md)
 
 ## Project layout
 
 ```
-plugin/godot-bridge.mjs           # the plugin (standard DSH module, named exports name/inject/apply)
-client/client.js                  # browser half: the row's config page on the Plugins page (dsh.client)
+plugin/godot-bridge.mjs           # the plugin entry (standard DSH module, named exports name/inject/apply)
+plugin/task-center/               # task center host half (schema / board / service / locks / dispatch / merge / git / api / state / tool / routes / skill / harness / index)
+client/client.js                  # browser half: engine-path form + task center panel (dsh.client)
 plugin/mcp_interaction_server.gd  # vendored from godot-mcp (MIT) — in-game TCP server autoload
 plugin/godot_operations.gd        # vendored from godot-mcp (MIT) — headless ops script
 plugin/validate_script.gd         # vendored from godot-mcp (MIT) — GDScript compile-check
@@ -154,8 +209,12 @@ ARCHITECTURE.md / ARCHITECTURE.zh-CN.md  # how it replaces godot-mcp + protocol 
 COVERAGE.md / COVERAGE.zh-CN.md   # full tool-by-tool comparison vs godot-mcp
 CHANGELOG.md / CHANGELOG.zh-CN.md  # release history
 scripts/check-plugin-contract.mjs  # static dependency-contract check (`npm run check`)
+scripts/check-target-history.mjs   # branch-protection history guard (`npm run check:target`)
+scripts/setup-hooks.mjs            # installs the pre-commit target guard (`npm run hooks:install`)
 scripts/diagnose-dsh-resolution.mjs  # re-runnable DSH runtime-resolution diagnostic (dev only)
 ```
+
+The task center writes project-local runtime files under `<project>/.agents/`: `tasks.json` (the board), `roles.json` (role profiles) and, optionally, `test-harness.json` (machine-local harness paths). They are working state, not source — gitignore them.
 
 `mcp_interaction_server.gd`, `godot_operations.gd` and `validate_script.gd` are vendored from [godot-mcp](https://github.com/tugcantopaloglu/godot-mcp) (MIT). The plugin locates the headless scripts relative to the module (`import.meta.url`); pass an explicit `ops_script` / `validate_script` argument to override.
 

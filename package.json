@@ -1,11 +1,12 @@
 {
   "name": "godot-bridge",
-  "version": "0.2.1",
-  "description": "DSH (DeepSeek Harness) plugin: launch and drive a running Godot 4.x game through its in-game TCP interaction server — replaces the godot-mcp MCP server with native agent tools.",
+  "version": "0.3.0",
+  "description": "DSH (DeepSeek Harness) plugin: launch and drive a running Godot 4.x game through its in-game TCP interaction server, plus a project task center with dependency-driven dispatch and file locks.",
   "type": "module",
   "main": "plugin/godot-bridge.mjs",
   "exports": {
     ".": "./plugin/godot-bridge.mjs",
+    "./task-center": "./plugin/task-center/index.mjs",
     "./client": "./client/client.js"
   },
   "files": [
@@ -27,10 +28,18 @@
     "ai-agent"
   ],
   "scripts": {
-    "check": "node scripts/check-plugin-contract.mjs"
+    "check": "node scripts/check-plugin-contract.mjs && node scripts/check-target-history.mjs",
+    "check:target": "node scripts/check-target-history.mjs",
+    "check:syntax": "node scripts/check-syntax.mjs",
+    "hooks:install": "node scripts/setup-hooks.mjs",
+    "test": "node scripts/test/run.mjs",
+    "verify": "npm run check && npm run check:syntax && npm run build:client && npm run build:skills && npm test",
+    "build:client": "node scripts/build-client.mjs",
+    "build:skills": "node scripts/build-skill-resources.mjs",
+    "coverage": "node scripts/coverage.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.1.6-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2",
     "@deepseek-ai/schemastery": "^3.18.0"
   },
   "peerDependenciesMeta": {
