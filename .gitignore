@@ -51,6 +51,11 @@ release-notes.md
 # fixtures). Machine-local working state, never committed.
 .tmp-run/
 
+# Local browser automation profiles and screenshot captures
+.bsk/
+.chrome-*/
+.edge-profile/
+
 # The task-center suite's project fixture. Some tests intentionally drive a real
 # board/lease path here; it is machine-local scratch, not source.
 /demo-project/
