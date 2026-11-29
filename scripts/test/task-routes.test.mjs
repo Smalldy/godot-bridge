@@ -1463,6 +1463,221 @@ function seedManyCards(rig, count) {
   }
 }
 
+// ── T-289: /meta never BLOCKS on the host agent tree ────────────────────────
+// T-287 measured the fixed cost of /meta at 17-20 s: one DSH catalog scan
+// (subagents.listDescendants, 404 rows, ~44 ms PER ROW, independent of the
+// project's session count) sat on the critical path of EVERY request in
+// aliveIdsByRoot({ fresh: true }) — outside every cache — and history pages paid
+// it too. The tree is now a BOUNDED, display-window read: a host that cannot
+// answer inside the bound degrades the answer (handoff partial, agent tree
+// unavailable) instead of holding the poll; a history page reads no tree at all;
+// a takeover still reads FRESH. These checks drive a host that hangs for 17 s.
+{
+  const savedTreeTimeout = process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS
+  process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS = '300'
+  try {
+    const inFlightTask = () => ({
+      id: 'T-99',
+      title: 'in flight',
+      kind: 'dev',
+      status: 'running',
+      ownerSession: 'session-70',
+      assignee: { name: 'worker-70', session: 'session-live-child' },
+      leaseUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+    const boardWithInFlight = () => JSON.stringify({ version: 2, seq: 6, tasks: [inFlightTask()] })
+    const metaCall = async (target, query) => {
+      const res = response()
+      await target.byPath.get(META_PATH).handler(request(META_PATH + '?' + query), res)
+      return res.json()
+    }
+    const queryOf = (sessionId, extra) =>
+      'project=' + encodeURIComponent(PROJECT) + '&session=' + encodeURIComponent(sessionId) + (extra === undefined ? '' : '&' + extra)
+
+    // A) The T-287 shape: the host tree never answers inside the budget. /meta
+    // must answer inside it and SAY that its handoff is partial.
+    let releaseTree = null
+    const treeGate = new Promise((resolveGate) => {
+      releaseTree = resolveGate
+    })
+    let treeReads = 0
+    const hangingAgents = createFakeTaskAgents()
+    hangingAgents.listFor = async () => {
+      treeReads += 1
+      await treeGate
+      return [{ kind: 'child', id: 'session-live-child', name: 'live-child', activity: 'running' }]
+    }
+    const hangRig = createRig({ taskAgents: hangingAgents })
+    seedBoard(hangRig.fs, PROJECT, boardWithInFlight())
+    const hangSurface = install(hangRig)
+    const coldStarted = Date.now()
+    const cold = await metaCall(hangSurface, queryOf('session-lead', 'timings=1'))
+    const coldMs = Date.now() - coldStarted
+    const coldScope = cold.ok === true && cold.meta !== null && typeof cold.meta === 'object' ? cold.meta.scope : null
+    check(
+      'T-289 a hanging host tree no longer blocks the cold /meta (<=3s)',
+      cold.ok === true && coldScope !== null && coldMs < 3000,
+      JSON.stringify({ ok: cold.ok, ms: coldMs }),
+    )
+    check(
+      'T-289 the timed-out answer is PARTIAL, never an error and never a clearance',
+      coldScope !== null &&
+        coldScope.handoff.partial === true &&
+        coldScope.handoff.degraded === 'agent-tree-timeout' &&
+        coldScope.handoff.eligibility === null &&
+        Object.keys(cold.errors === undefined ? {} : cold.errors).length === 0,
+      JSON.stringify({ handoff: coldScope === null ? null : { partial: coldScope.handoff.partial, degraded: coldScope.handoff.degraded, eligibility: coldScope.handoff.eligibility }, errors: cold.errors }),
+    )
+    check(
+      'T-289 the unread agent tree says so instead of reporting a fake zero',
+      cold.meta.agentTree.available === false && cold.meta.agentTree.error === 'agent-tree-timeout' && cold.meta.agentTree.partial === true,
+      JSON.stringify(cold.meta.agentTree),
+    )
+    check(
+      'T-289 the bounded read still ASKED the host (bounded, not skipped)',
+      treeReads >= 1 && cold.timings.counts.agentList >= 1 && cold.timings.counts.scopeBuild === 1,
+      JSON.stringify({ treeReads: treeReads, counts: cold.timings.counts }),
+    )
+
+    // B) The scope base is shared and consecutive polls HIT it even while the
+    // tree hangs — the T-287 finding was that every sequential request missed.
+    const second = await metaCall(hangSurface, queryOf('session-04', 'timings=1'))
+    check(
+      'T-289 a consecutive /meta reuses the scope base (hit) instead of rebuilding it',
+      second.ok === true && second.meta.scope.cache === 'hit' && second.timings.counts.scopeBuild === 0 && second.timings.counts.scopeBuildCached === 1,
+      JSON.stringify({ cache: second.meta.scope === null ? null : second.meta.scope.cache, counts: second.timings === undefined ? null : second.timings.counts }),
+    )
+    check(
+      'T-289 ... and it is still partial while the tree is unanswered',
+      second.meta.scope.handoff.partial === true && second.meta.scope.handoff.eligibility === null,
+      JSON.stringify(second.meta.scope.handoff).substring(0, 200),
+    )
+
+    // B2) A repeated poll of the SAME answer is a warm hit: zero host reads.
+    const repeatStarted = Date.now()
+    const repeat = await metaCall(hangSurface, queryOf('session-04', 'timings=1'))
+    const repeatMs = Date.now() - repeatStarted
+    check(
+      'T-289 a repeated poll is a warm hit (<=1s) with zero host reads',
+      repeat.cache === 'hit' && repeatMs < 1000 && repeat.timings.counts.agentList === 0,
+      JSON.stringify({ cache: repeat.cache, ms: repeatMs, agentList: repeat.timings === undefined ? null : repeat.timings.counts.agentList }),
+    )
+
+    // C) Once the host answers, the SAME rows are reused: the answer stops being
+    // partial and the executor evidence is real (a live executor blocks takeover).
+    releaseTree()
+    await sleep(30)
+    const warmStarted = Date.now()
+    const warm = await metaCall(hangSurface, queryOf('session-warm-04', 'timings=1'))
+    const warmMs = Date.now() - warmStarted
+    const warmScope = warm.meta.scope
+    check(
+      'T-289 after the host answers the /meta is warm (<=1s) and no longer partial',
+      warm.ok === true && warmMs < 1000 && warmScope.cache === 'hit' && warmScope.handoff.partial !== true && warmScope.handoff.eligibility !== null,
+      JSON.stringify({ ms: warmMs, cache: warmScope.cache, partial: warmScope.handoff.partial, counts: warm.timings === undefined ? null : warm.timings.counts }),
+    )
+    check(
+      'T-289 ... the live executor is read from the reused rows and still blocks takeover',
+      warmScope.handoff.eligibility.takeover.ok === false && warmScope.handoff.eligibility.takeover.blockedBy.some((entry) => entry.reason === 'executor-alive'),
+      JSON.stringify(warmScope.handoff.eligibility),
+    )
+    check(
+      'T-289 ... the agent tree is readable again',
+      warm.meta.agentTree.available === true && warm.meta.agentTree.error === null,
+      JSON.stringify(warm.meta.agentTree).substring(0, 200),
+    )
+    check(
+      'T-289 the warm answer reused the cached rows instead of rescanning the catalog',
+      warm.timings.counts.agentListCached >= 1 && warm.timings.counts.agentList <= 1,
+      JSON.stringify(warm.timings.counts),
+    )
+
+    // D) HISTORY pages read no host tree at all: no takeover decision lives there,
+    // and this is the page T-287 showed paying the same 17 s.
+    let historyReads = 0
+    const historyAgents = createFakeTaskAgents()
+    historyAgents.listFor = async () => {
+      historyReads += 1
+      return []
+    }
+    const historyRig = createRig({ taskAgents: historyAgents })
+    seedBoard(historyRig.fs, PROJECT, boardWithInFlight())
+    const historySurface = install(historyRig)
+    const historyStarted = Date.now()
+    const history = await metaCall(historySurface, queryOf('session-lead', 'scope=history&limit=20&timings=1'))
+    const historyMs = Date.now() - historyStarted
+    check(
+      'T-289 a history page reads ZERO host trees',
+      history.ok === true && history.timings.counts.agentList === 0 && historyReads === 0,
+      JSON.stringify({ counts: history.timings === undefined ? null : history.timings.counts, reads: historyReads }),
+    )
+    check(
+      'T-289 ... and never advertises a takeover it did not verify',
+      history.meta.scope.handoff.partial === true && history.meta.scope.handoff.degraded === 'history-view' && history.meta.scope.handoff.eligibility === null,
+      JSON.stringify(history.meta.scope.handoff).substring(0, 200),
+    )
+    check('T-289 ... and answers fast (<=1s) with the card still on it', historyMs < 1000 && history.meta.scope.handoff.cards.length === 1, JSON.stringify({ ms: historyMs }))
+
+    // E) TAKEOVER evidence is untouched: /state (and the gate/onboard path it
+    // shares, sessionGateFor) re-reads the handoff FRESH on every call, even
+    // though /meta itself just cached the same rows.
+    let freshReads = 0
+    const freshAgents = createFakeTaskAgents()
+    freshAgents.listFor = async () => {
+      freshReads += 1
+      return [{ kind: 'child', id: 'session-live-child', name: 'live-child', activity: 'running' }]
+    }
+    const freshRig = createRig({ taskAgents: freshAgents })
+    seedBoard(freshRig.fs, PROJECT, boardWithInFlight())
+    const freshSurface = install(freshRig)
+    await metaCall(freshSurface, queryOf('session-lead'))
+    const afterMeta = freshReads
+    await call(freshSurface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT))
+    const afterStateOne = freshReads
+    await call(freshSurface, STATE_PATH + '?project=' + encodeURIComponent(PROJECT))
+    const afterStateTwo = freshReads
+    check(
+      'T-289 takeover evidence stays FRESH: every /state gate re-reads the handoff tree',
+      afterMeta >= 1 && afterStateOne > afterMeta && afterStateTwo > afterStateOne,
+      JSON.stringify({ afterMeta: afterMeta, afterStateOne: afterStateOne, afterStateTwo: afterStateTwo }),
+    )
+
+    // F) The PRODUCTION budget (no override) must still hold the 3 s acceptance
+    // with the same hanging host: the constant, not just the test knob, is what
+    // the requirement depends on.
+    {
+      delete process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS
+      let releaseDefault = null
+      const defaultGate = new Promise((resolveGate) => {
+        releaseDefault = resolveGate
+      })
+      const defaultAgents = createFakeTaskAgents()
+      defaultAgents.listFor = async () => {
+        await defaultGate
+        return []
+      }
+      const defaultRig = createRig({ taskAgents: defaultAgents })
+      seedBoard(defaultRig.fs, PROJECT, boardWithInFlight())
+      const defaultSurface = install(defaultRig)
+      const defaultStarted = Date.now()
+      const defaultMeta = await metaCall(defaultSurface, queryOf('session-lead', 'timings=1'))
+      const defaultMs = Date.now() - defaultStarted
+      releaseDefault()
+      const defaultScope = defaultMeta.ok === true && defaultMeta.meta !== null && typeof defaultMeta.meta === 'object' ? defaultMeta.meta.scope : null
+      check(
+        'T-289 the DEFAULT budget keeps a cold /meta under the 3 s acceptance while the host tree hangs',
+        defaultScope !== null && defaultMs < 3000 && defaultScope.handoff.partial === true && defaultScope.handoff.eligibility === null,
+        JSON.stringify({ ms: defaultMs, partial: defaultScope === null ? null : defaultScope.handoff.partial }),
+      )
+    }
+    console.log('PASS  T-289 /meta answers inside its budget while the host tree hangs (partial, no error), history reads no tree, and takeover evidence stays fresh')
+  } finally {
+    if (savedTreeTimeout === undefined) delete process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS
+    else process.env.GODOT_BRIDGE_AGENT_TREE_TIMEOUT_MS = savedTreeTimeout
+  }
+}
+
 // ── T-240: hot scope drops ARCHIVED sessions, history still reaches them ────
 // The host's ARCHIVE state is the only source: <home>/.dsh/storages/workspace.json
 // → global.archivedSessionIds. A DSH session directory that still exists proves
