@@ -5,30 +5,13 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
-
-### 变更
-
-- **项目/会话/团队模型写入文档（T-157）**：README、init skill 与按需资源现在与代码同一套契约——看板按项目共享、Team 属于**会话**（没有主/次会话）；每张卡都有 `ownerSession`，派发解析该会话的团队；状态/执行者/角色页按会话聚合所有参与会话并提供会话筛选，卡片带 `ownerSession` 徽标；新会话进入一个有别的会话进行中卡的项目时得到 `stage: "handoff"`，默认不接管；面板只保留**一个**工作区作用域条（自动跟随 + spinner/淡入、未接入显示 setup 卡、失败在条内给出可读错误、尊重 `prefers-reduced-motion`）；`dispatchReady`（Lead + worker）才是 create/start 门禁，reviewer/tester 是阶段角色；状态卡读取真实 `mergeQueue`（无 merger 为 null），不再把派发队列当合并队列。`scripts/test/skill-resources.test.mjs` 在比较生成的 `reference.md` 前先把 CRLF/LF 归一，Windows `core.autocrlf=true` 的检出也能通过。
-- **项目/团队头一致性（T-150）**：header 现在使用 `team.project`/`projectMatch`。当前会话 Team 属于另一个项目时明确显示不一致，并提供「切换项目」（打开项目对话框并预填 Team 所属项目）与「打开所属会话」（复制所属会话 id），不再把「请在该会话中建队」当主提示。同项目只有 Lead，或完全没有 team 数据时，提供「建队」按钮（调用 `bootstrapTeam` 后刷新），并提示 Team 属于会话、不跨会话。团队服务不可用时保持原有说明且不放假按钮；team.project 为空/projectMatch 未知时降级为原提示，不误报。
-- **非 Godot / 无标记仓库的接入指导（T-151）**：`not-a-project` 不再要求「Godot 项目路径」。git 仓库没有标记时，会说明空 `.agents/` 就够（不要求 Godot）、`.agents/` 与 `.worktrees/` 会写入 `.git/info/exclude`，并只在用户同意时提议建空看板，或换一个项目路径。运行时 skill 也写明同样的标记边界（git + `.agents/` 或 `project.godot`）、显式 `project` 备选，以及不要盲跑 `npm run verify`（如 `verify:blender` 缺 Blender 会失败）：先看 package scripts，用 typecheck/test，首次接入在宿主侧实测。
-- **角色技能边界：host skill 只给 Lead（T-149）**：`godot-bridge-task-center` 是 Lead 的接入/拆卡指南，只出现在 Lead 的 Skills 里；worker/reviewer/tester 只列 `profile.skills`，没有项目技能时整个 Skills 段消失（不再出现假 bullet，Rules 的加载指令也只在有 Skills 时出现）。Lead 没有项目技能时仍列 host skill。**列名 ≠ 注入，勾选 ≠ 授权**：skill 正文只有在 agent 调用 skill 工具且 host catalog 可见时才到达；真正的硬边界是 host catalog/工具可用性 + task_center 动作角色门禁，不存在 skill allowlist。worker role brief 与 Lead preview 仍由同一套 section 生成，preview 分开标注规则（host-fixed）与技能（host-injected）。
-- **角色提示词语义：Rules 与 Skills 分开（T-148）**：host-fixed 注入拆成 `Rules:`（board 接口 + 加载下方技能的指令）与 `Skills:`（只列真实 skill 名：宿主运行时 skill `godot-bridge-task-center` + profile 里的项目 skill，去重）。profile 没有 skills 时只列宿主 skill，不再出现假的“load any”bullet。role brief 与 per-task worker brief 共用同一套 sections/parts（rules 在 skills 前），面板 preview 分别标为「规则 / 宿主固定」与「技能 / 宿主注入」。无角色配置的 legacy brief 与技能选择器/目录不变。
-- **调查报告 Markdown：围栏、管道表格与行内格式（T-147）**：报告渲染器现在识别 ``` 与 `~~~`/`~~~~` 围栏（关闭围栏必须同字符且不短于开启）、管道表格（`| a | b |` 头行 + `| --- | --- |` 分隔行，支持 `:---`/`---:` 对齐）、有序列表（`1. `）、引用（`> `）以及行内 `**加粗**`、`*斜体*`/`_斜体_`、`` `代码` ``。表格渲染为真正的 `table/thead/tbody/th/td`（外层可横向滚动），行内格式渲染为 `strong`/`em`/`code` 文本节点——完全不使用 `innerHTML`。未知/格式错误的结构仍按段落保留；只有未闭合围栏才整篇回退为 `<pre>`。T-145 风格的报告（围栏、表格、加粗、行内代码、有序列表）不再裸露原始 Markdown。
-- **首屏 P0：/state 不再探测工作树，懒加载探测端点 + 缓存/single-flight（T-146）**：`/state` 只返回工作树清单（1 次带缓存的 `git worktree list`；每个非 main 条目带 `probed:false` 和 null 的 dirty/merged，或带 `probedAt` 的新鲜缓存结果）。昂贵的 `status`/`merge-base` 移到新的只读 `GET /godot-bridge/task-center/worktrees`：只探测请求里的 `path=`（不传才探全部非 main），且不附带 snapshot。探测按 project+target+HEAD 缓存——普通 45 s、active 工作树 12 s、失败 5 s；时间戳在探测完成后才记录，同一 project 的并发探测共享一个 single-flight。清理使用清单并只探测候选路径，execute 前强制重新校验，结束后失效缓存；合并动作也会失效。状态页工作树卡片不再挂载即自动 dryRun 预检：先显示 pending 行并懒探测陈旧工作树，再显示 clean/dirty/merged/unmerged；清理按钮仍需显式「预检」（dryRun）及其 candidates。首屏不再等 N×2 个 git 进程。
-- **调查卡详情重做为案卷（T-144）**：调查卡详情不再是通用两栏卡片 + 320px 的 `pre` 报告小窗，而是左栏案件索引（240–280px：编号/状态/类型/项目/执行者/基线/目标/用时/交付时间/时间线/报告文件）+ 右栏报告纸。结论摘要在前，正文**完整展开**——删除 `max-height/overflow` 预览窗与 EXCERPT 文案——证据表、产物、probe 提交警告按此顺序跟在正文之后。正文经过一个无依赖、不使用 `innerHTML` 的轻量 Markdown 渲染器（`#`/`##` → `h3`、`###` → `h4`、空行分段、`- ` 列表、``` 代码块 → `pre/code`）；未闭合的代码围栏视为解析失败，回退为保留全文的 `<pre>`。窄于 900px 时索引折叠为顶部 facts 条、报告纸单列，代码块自身横向滚动，面板不会横向溢出。dev 卡详情不变，新样式只用 T-133 token。
-- **工作树卡片重做为清单 + 安全清理（T-143）**：状态页的工作树卡片现在是头部汇总（`N 工作树 · N 活跃 · N 可清理 · N 需确认`）+ 主工作树行 + 活跃任务工作树 + **全部**陈旧工作树逐行展示（任务/类型、路径、分支、HEAD 短 sha、clean/dirty 与 merged/unmerged badge、每行操作），不再是折叠的“陈旧工作树”一行加“清理能力尚未提供”。safe 行提供「清理」并带批量勾选；dirty/unmerged 行提供「强制清理」，必须再点一次确认才会发请求。卡片会用 `worktreesCleanup { dryRun: true }` 自动预检，并以响应里的 `candidates`/`wouldRemove` 决定可用性与原因（不只看 `snapshot.safe`，所以 outside-root/unverified 仍被拒绝），展示将被清理的精确路径；执行时只对选中的 safe 行发 `{ dryRun: false, paths: [...] }`（确认后的 dirty/unmerged 行发 `{ force: true }`），显示 removed/kept/failed 结果，成功后刷新 snapshot，绝不乐观删行。列表在卡片内滚动，新样式只用 T-133 token。
-- **工作树分类与安全清理 API（T-142）**：`/state.worktrees` 现在给每个非 main 工作树补齐 `taskId`（卡片已不在时从目录/分支推导）、`target`、`dirty`（在该工作树内跑 `git status --porcelain`）、`merged`（`merge-base --is-ancestor HEAD <target>`）、`safe` 与 `reason`（`active` / `dirty` / `unmerged` / `safe`；探测无法回答时降级为 `unverified`，绝不猜成 safe）。新增仅用户可用的 `worktreesCleanup`：默认 `{ dryRun: true }` 只返回 `candidates`（每项带 `wouldRemove`/`why`）、`removed`、`kept`、`failed`，不碰任何东西；`dryRun: false` 只移除非 main、非 active、clean+merged 的工作树，删除其已合并分支并 prune 残留登记。dirty 或 unmerged 必须 `force: true`；未合并分支永不被删除（只移除工作树）；项目根之外、主工作树、仍在 running 的卡片一律拒绝。该动作仅用户可用——模型工具不暴露，agent 直接调用报 `user-only`。
-- **按钮文字居中（T-141）**：`.gbt-btn` 是 inline-flex 控件，原来只有 `align-items:center`；T-140 把两个裁决按钮改成等宽（`flex:1 1 0`）后，文字各自靠左，看起来就是偏的。基础规则补上 `justify-content:center`（带图标的按钮仍保留 `gap:5px`），裁决按钮再显式声明 `text-align:center`。不改 DOM、动作、尺寸、颜色或间距——普通按钮与图标按钮都只是文字居中。
-- **执行者页按三层结构重建（T-137）**：现在一眼能回答「哪个项目 / 哪个 Team / 谁在做什么」。Team 头显示面板项目、会话 Team 及其项目、Lead（Lead 名本身就是 `session-…` 时显示「本会话 Lead」+ 短 id + 复制按钮，不再铺整串原始 id）与会话短 id（完整 id 只在 `title`/复制里）；顶部全局 project-team 行同样把 session 形态的 Lead 显示为「本会话 Lead」+ 短 id；容量 chips——`并发 N` 来自 `snapshot.dispatch.maxConcurrent`，`上限 N` 来自 `workers.cap`（`maxWorkAgents` 硬上限；仅当宿主没有该字段时才用 `workerCap`）——外加 live 的 执行中 / 空闲 / 启动中 / 失败。`workers.projectMatch === false` 时给一条克制警告：这些执行者属于请求会话在另一个项目的 Team，绝不静默。原 5 列角色表换成 3 张（有 merger 时 4 张）紧凑卡，只显示 live 的 `执行中 / 空闲 / 有卡 / 队列`，不再有「已配置实例数」——团队规模是派发设置（T-138）。成员列表合并为一张表：角色 · 成员 · 状态 · 当前任务 · 队列；角色 badge 来自 `member.kind`，成员名 mono 截断、title 全名，队列独立成列，空闲成员的当前任务只显示「待命」而不再重复长句。样式只用 T-133 token；角色卡用 `auto-fit` 自动换行，表格在自己的容器内滚动，约 579px 窄面板不会撑破页面。角色编辑页移除了实例数输入，角色页明确「团队规模由派发设置决定」。
-- **执行者团队的项目归属显式化（T-139）**：`/state` 现在给 `workers` 与 `team` 增加 `project`（所展示 Team 的 Lead 会话的 workspace 项目根；未知为 `null`）与 `projectMatch`（等于本次快照项目为 `true`，属于别的项目为 `false`，会话项目无法解析为 `null`）。T-122/T-130 语义不变——成员表仍是**请求会话**的 Team，绝不按项目切换、也没有缓存——只是消除 T-136 背后的静默歧义：面板 pin 项目 A、而会话属于项目 B 时，现在返回 `workers.project = B`、`workers.projectMatch = false`、`team.project = B`、`team.projectMatch = false`，不再给出没有归属的 Team。装饰在 snapshot 里完成（用 `requesterRootOf`/`projectIdOf`），`workerPool` 仍是纯会话读取、不带项目字段。消费这两个字段的面板警告由 T-137 负责。
-- **团队规模移出角色定义（T-138）**：角色 profile 现在只描述**行为**（name/role/stage/prompt/skills/context/permissions），不再带 `instances`。worker 池目标就是派发上限——`min(dispatch.maxConcurrent, dispatch.maxWorkAgents)`——以 `workers.workerCap` / `workers.effectiveWorkerCap` 暴露，旁边的 `workers.cap` 是硬上限 `maxWorkAgents`，另有 `workers.maxConcurrent`。派发从 1 个 worker 起步：有 ready 卡在等且未到 cap 时，每个 pass 只补 1 个；池满时以 `role-full` 回答并带上 cap/live/busy 数字。评审/测试每个会话团队固定 1 个实例（`ensureStageRoles` 传 `count: 1`，阶段队列容量为 1），`bootstrapTeam` 仍只建 1 个 worker。`ensureRole(kind, { count })` 现在由调用方给规模，`workers.roles.desired` 来自派发上限而不是 profile。旧的 `.agents/roles.json` 仍可读取：`instances`/`concurrency` 字段被丢弃、绝不参与调度，并在快照里标记 `deprecated: { instances: 'ignored', movedTo: 'dispatch.maxConcurrent / dispatch.maxWorkAgents' }`；角色配置版本升到 2，保存时写回干净结构。角色 API 对旧客户端传来的 `instances` 接受但忽略，并返回同样的 `deprecated` 标记。
-- **看板卡片裁决区样式（T-140）**：卡片上的评审/测试裁决块不再是把两个裸按钮贴在 meta 下面——现在有自己的分隔与节奏：`0.5px` 上边框 + `10px` 内边距、11px 的安静标题、8px 间距的按钮行，以及两个等宽 30px 按钮。通过评审/测试是卡片的**主操作**（品牌蓝实心），打回/失败保持红色 danger 描边。展开理由表单后依次是小号 secondary label、全宽 token 化 textarea（最小 64px、8px 圆角、可纵向拉伸）和同样的等宽提交/取消行。卡片本身改为 `10px 11px` 内边距、7px 间距，让标题、meta 与裁决区呼吸一致。只用 T-133 的 token，不改交互与 DOM。
-- **窄面板下的看板滚动（T-135）**：看板现在是自己的有界横向滚动容器——`.gbt-boardwrap` 变成 `height:100%`/`min-height:0` 的 flex 列，`.gbt-board` 自己承担溢出滚动（`flex:1 1 auto;min-height:0;overflow:auto`，细滚动条使用主题 token），`.gbt-cards` 可收缩（`flex:1 1 auto;min-height:0`），列内纵向滚动真正生效。kind filter 留在滚动容器上方，不会被横向滚走。新增 `useEffect`（配纯函数 `tcFirstNonEmptyColumn`）：任务数量或 kind filter 变化后把看板停到第一个有卡的列（目标已完整可见则不动，全空回到最左），所以全 done 的板子会直接打开在 131 张卡的『完成』列，而不是一屏空列。
-- **面板配色对齐 DSH 主题（T-133）**：任务中心不再自造主题 token，也不再写死颜色。深色模式下调查筛选条不再是近白横条——容器改为 `transparent`，选中 pill 用 `--dsw-alias-bg-module-platform` + `--dsw-alias-label-primary`，hover 用 `--dsw-alias-interactive-bg-hover`；tabs、chip、pill、计数徽章与选中行改用 module/hover/layer-2 token，替换掉并不存在的 `--dsw-alias-bg-layer-4`；调查 accent 改用品牌蓝 `--dsw-alias-state-business-primary`，删掉写死的青绿；状态色映射到 `--dsw-alias-state-success-primary` / `--dsw-alias-state-warn-label` / `--dsw-alias-state-error-primary`，底统一为中性 module 背景；错误文字改用 `--dsw-alias-state-error-primary`，不再依赖缺失的 `--dsw-alias-label-error`。布局、间距与交互不变。
+## [0.3.0] - 2026-11-29
 
 ### 新增
 
+- **任务中心数据模型（T-230–T-289）**：`/state.tasks`、`/state.queue`、`/list`、工具 `list`/`get` 共用一套 `TaskSummary`/`TaskDetail` 投影；board 读取按 stat 缓存；客户端新增 board/meta/detail/decisions/activity/worktrees 查询缓存域；决策事件 catalog 由服务端唯一提供，面板直接消费。
+- **历史与归档（T-243–T-264）**：状态页新增会话/归档卡只读历史抽屉；设置页新增可配置的 done 卡归档阈值。
+- **状态与设置体验**：队列/代理信息合并进状态面板；设置页改为连续长页并支持左侧 scrollspy；worktree 清理成功后自动重新预检。
 - **面板、技能与文档里的调查卡（T-132）**：看板给调查卡加**调查**标记和类型筛选（全部 / 开发 / 调查），进行中列显示「调查中 N」；任务详情只渲染 **执行 → 交付** 阶段脊（没有评审/测试/合并阶段，也没有 target/合并进度），并展示已交付的报告——summary、body、证据表（命令 / 退出码 / 输出尾部）与 artifacts，未交付时显示「报告未交付」；运行中的调查卡不再显示提交框。队列与执行者页不会为它出现 reviewer/tester 槽位。运行时技能新增完整的「调查卡（investigate）」章节（什么时候用、`kind: "investigate"`、`report` 动作与体积上限、scratch/probe 规则、不 commit/submit/merge、拒绝码与面板呈现），仍在 6–10 KB 预算内；中英文 README 都补了调查卡生命周期与 `create` + `report` 示例。
 - **调查卡（`kind: 'investigate'`）**：卡现在可以交付**报告**而不是可合并代码。`create`（与工具）接受 `kind`（默认 `dev`；未知 kind 以 `invalid-kind` 拒绝；`update` 不允许改 kind，旧板缺该字段一律按 `dev`）。派发时从 target head 建一个 **detached** scratch checkout（`.worktrees/<id>-<attempt>`，无分支、不拿 `writeFiles` 锁、不 provision reviewer/tester），并下发宿主机固定的调查 brief（只调查；不要 commit、不要 submit；需要第二份 checkout 时只允许 `probe-<id>-*`，且每个路径都要列进 `artifacts`）。卡用新的 `report` 动作完成（assignee 或用户；`summary` ≤4 KB，`body` 板内 ≤64 KB、全文写 `.agents/reports/<id>.md`，evidence ≤20 条 `{command, exitCode, outputTail}` 且每条尾部 ≤4 KB，artifacts 只存路径）。report 会清 lease/assignee/dispatch、释放锁、强制删除 scratch 与全部 `probe-<id>-*`，把 scratch 里的误提交记为 `probeCommits`，并且**绝不创建 merge request**。`submit` 返回 `investigation-report-only`，评审/测试/合并动作返回 `not-a-dev-task`；reopen 会清空旧报告（历史里说明）；调查卡 done 即可满足依赖，dev 前序仍要求已合并；`counts` 增加 `investigating`，`list` 带 `kind`/`reportSummary`，`get` 带完整报告。面板呈现由后续卡负责。
 - **一条命令接入（`onboard`）**：进入项目只需一个动作——宿主解析项目根（显式 path，否则把会话工作区向上找到最近的 git 项目；worktree 的 `.git` 文件也算仓库根）、检查 git/Godot 标记、用与 `openProject` 相同的就绪门禁绑定看板、读取紧凑的看板事实、缺团队时自动补，最后返回一段简报和一个机器可读的 `next` 步骤。阶段（unusable / choose / setup / attention / active / empty / idle）与 next 码覆盖：还没 `git init` 的新项目、不是项目的目录、有卡住的看板、待批准的派发、硬坏的主检出与暂停的派发器；它不猜路径、不建卡、不跑 `git init`、不开派发，响应 <20 KB。技能正文的接入段、常驻规则与工具描述都改为走它。
@@ -39,38 +22,6 @@
 - **事件带名字、测试行结构化**：活动行与详情事件显示宿主写入的成员名（`byName`，用户显示为「你」），不再依赖运行时名单，解析不出的 id 按该行角色词回落（执行者 / 评审者 / 测试者 / 合并者）再接 label（没有角色词的旧记录才退化为「成员 <label>」）。状态页头部「最近活动」改为与活动卡同源，取同一事件流的最新时间；只有心跳的板子会明说，而不是显示过期或空白的一行。测试事件显示结构化摘要——通过/失败 · exit N · Ns——证据全文放在「查看全文」后面，且每行保留**事件自身的裁决**，所以 fail-then-pass 的历史里早先的失败仍然显示为失败。
 - **隔离实例上的视觉验证**：`harnessStatus` 在顶层镜像 `port` / `token` / `url` / `cookie`，截图工具可以直接打开 token URL；面板暴露稳定的 `data-*` 钩子（`[data-panel-root]`、`[data-view]`、`[data-roles-tab]`、`[data-roles-pane]`、`[data-detail]`），README 与 `.agents/notes/design/visual-check.md` 里的导航与截图流程就基于它们。
 - **状态页与任务详情重做**：状态页是一句话状态 + 派发/工作树/执行者三张卡 + 整宽活动流（事件是面板语言的可读句子）；任务详情是按容器宽度自适应的宽浮层，带 派发 → 实现 → 评审 → 测试 → 合并 的阶段条（轮次与完成时间）、「现在做到哪了」、摘要列，并把关键事件与最近一次打回原因前置。动作列表新增 `rolesPreview`，面板因此能显示宿主真正会注入的文本。
-
-### 变更
-
-- **所有影响卡片的路径都跟随卡片/会话/项目（不再 any-Lead 猜）**：阶段角色按 `(角色类型, ownerSession)` 分组 provision——两个会话的卡同时处于同一阶段时各得一个评审者；ownerless legacy 卡只有「该项目恰好一个活 Lead」时才被采纳，0 个或多个都会记录并跳过。`memberLiveness`、`interruptMemberNamed`（租约交接、阶段阻塞、评审轮次上限）、评审/测试超时 sweep、角色面板（`rolesList`/`rolesReplace`/`rolesDrain`/`rolesReset`、实例列表、花名册、预览 Lead）都按卡片/面板会话解析团队，所以别的 team 里的同名成员不再被判死、不再被中断、也不会被列出或替换。环境探测带上项目：dispatcher 的读数与按卡的脏状态 streak 都按项目隔离，A 的脏检出不会显示到 B（B 干净也不会洗白 A）。`state.memory.projectHint` 只作为路径/显示兜底，另有静态断言禁止它参与团队/Lead 解析。
-
-- **任务中心快照瘦身：只带摘要、详情按需、支持 `since` 增量**：`GET /state` 只返回面板渲染所需字段（不含 spec / acceptance / evidence / 完整 history），并带 `seq` / `full` / `removed`；新增 `GET /task?id=` 按需取单卡完整详情（详情抽屉与编辑表单打开时才拉取，按 `updatedAt` 缓存），`GET /list?status=&cursor=&limit=&q=` 分页返回摘要且搜索在服务端。`/state?since=<seq>` 返回 `{tasks: [变化的卡], removed: [id], full: false}`；seq 缺失或过新、切换项目、增量日志断层时回退 `full: true`。给 agent 的 `board` 动作保持完整详情不变。本仓库真板（84 卡，81 done）经候选路由实测：明细快照 1,275,964 B → 摘要 183,096 B（远低于 200 KB 目标）——`merge.output` / `merge.tests` / merge 文件数组 / `test.evidence` / `review.reasons` 不再进入摘要，只留状态、轮次、时间戳与 `declaredCount` / `actualCount` / `outputLength` / `testsLength` / `evidenceLength`；完整字符串仍由 `/task?id=` 提供。面板用增量游标轮询，不再每 2.5 秒重发明细。
-
-- **任务中心技能正文补齐 Lead 角色与进入流程，并纠正四处误导**：正文开头新增「你是谁：Lead」（Lead 做什么、系统里的其它角色、明确不做什么），随后是进入流程（解析项目根、`openProject`、读 `board`、固定简报模板、无副作用）；把 `pause` 写清为派发器开关、`tick` 为立即 settle 的排查手段，「一次性小改动直接改」改为「任何改动都不要直接提交 target」（应急走独立 hotfix 分支并在守卫里登记例外），`unknown-project` 补充「尚未绑定或路径不对，先 `openProject`」；另补角色槽位串行（`queuePosition`、排队不计沉默）、`merged` 语义（ref 真的前进了，否则 `target-not-advanced`）、每卡可带 `target`，以及禁止给自己开守卫豁免。合并了面板/角色两节重复的 provision 描述，收紧只读 `skillsCatalog` 措辞；动作清单仍由注册表生成。
-
-- **侧边栏入口点名插件**：任务中心的侧边栏文案由 `任务` / `Tasks` 改为 `GodotBridge 任务中心` / `GodotBridge Task Center`，让用户能看出该 UI 入口来自哪个插件；面板内标题仍为 `任务中心` / `Task Center`。
-
-- **看门狗按沉默时间而非墙上时间**：reviewer/tester 每一次可识别的 `task_center` 调用都会续上该阶段的活动时钟（只存内存，宿主重启可能让已经沉默的轮次直接阻塞）。评审沉默 10 分钟提醒、20 分钟警告、再过 2 分钟宽限才阻塞；测试轮 10 分钟提醒、20 分钟 + 同样宽限阻塞，正好踩线的结论不会被丢掉。`passTest` 触发的合并会等足声明的 `verify` 预算，因为 target 移动会重建候选并重跑该检查。
-- **角色 profile 以副本方式修改**：内置 worker / reviewer / tester profile 不可改（`builtin-profile-immutable`）；Fork 生成有名字的草稿副本，保存时一次性创建、绑定阶段并替换在跑实例。面板不再有单独的绑定/应用/替换词汇，只有一个「当前使用」选择器；编辑器两栏：原始提示词与宿主真正注入的文本（由真实 brief 生成器产出）。删掉正在使用的副本会立即回落到内置默认。
-- **面板导航**：五个页签（看板、队列、执行者、状态、角色）。页签不再带计数（数字放在看板表头），「文件锁」页签移除。
-
-### 移除
-
-- 文件锁的手动面：`lock` / `unlock` / `forceUnlock` 动作与「文件锁」页签移除。加锁完全自动；`locks` 仅保留为只读诊断。
-
-### 修复
-
-- **目标分支历史守卫登记带外的首帧提交（T-188/T-189）**：`feat(task-center): progressive first paint and header loading states`（`2fd46bb`）在评审管线超时期间以直接提交落到 `feat/task-center-v2`，守卫因此把目标分支顶端报为不可追溯，T-188/T-189 的 `npm test` 无法通过。现已在 `EMERGENCY_EXCEPTIONS` 中登记该提交及其理由与覆盖卡片；扫描规则未改，其他直接提交仍会被拒绝。
-- **任务中心面板不再直出服务端英文提示**：面板路由（`unknown-project`、`content-type`、`origin`、`bad-request`、`no-action`）改为返回稳定的 `code` 与可选 `params`，不再硬编码英文句子；浏览器半按 code 从双语 `TC_DICT`（`err_*` 条目）渲染，遇到未知 code 回退显示服务端 `message`（兼容新旧宿主）。给 agent 的工具错误仍保持英文（受众不同；500 `failed` 携带的是异常诊断文本，不是 UI 文案）。
-
-- 角色页在保存被拒后可能显示假的「保存 ✓」横幅；现在横幅反映真实结果。
-- 角色页对内置 profile 可能渲染空左栏、重复锚点与双层卡片；空态、分段渲染与单卡片已修正，注入预览也不会再显示另一个身份的文本。
-- 任务详情过去是固定 400 px 抽屉；现在是按容器宽度自适应的宽浮层（<900 px 时全屏）。
-
-## [0.3.0] - 2026-10-20
-
-### 新增
-
 - **任务中心 v2**：项目级任务板（`<项目>/.agents/tasks.json`）、依赖驱动的派发（显式开始/暂停 + 用户同意）、优先级排序、并发与重试设置、文件锁，以及宿主重启后对上一进程 claim 的回收。
 - **评审/测试阶段机**：每个任务走 `pending → running → reviewing → testing → done`，以 `blocked`/`cancelled` 作为出口。`submit` 提交 worktree 并进入 REVIEW；评审者通过或打回；通过后构建独立测试候选并进入 TESTING；测试通过后合并、任务变 DONE。每个阶段各自保存记录（轮次、执行者、结论、原因/证据），`reopen`/`retry` 保留历史。
 - **角色系统**：三种固定角色——worker（implement）、reviewer（review）、tester（test）——各自以 Agent Teams teammate 槽位（`worker-1`、`reviewer-1`……）在解析出的 Lead 下创建。Profile 存放于 `<项目>/.agents/roles.json`（version 1，始终存在规范化的 `worker`/`reviewer`/`tester`）：角色种类、阶段绑定、实例数（1–8）、权限、fresh/fork 上下文、技能与 prompt 模板。宿主自动补齐缺失的阶段角色，并替换死亡或超时的实例；reviewer/tester 是只读的独立上下文，worker 永远不能评审或测试自己的任务。
@@ -89,6 +40,37 @@
 
 ### 变更
 
+- **阶段生命周期与合并安全**：`passTest` 只记录 verdict 并返回，不再同步等待 merge/verify；合并/重测交给宿主 worker；测试轮次带单调 generation，优先复用 live tester，并能回收 orphan 轮次。
+- **性能**：board 读取复用 stat 缓存；`/meta` 返回有界 hot scope，不再阻塞等待 host agent 树；工具 board/list 改为 summary 分页。
+- **旧代码清理**：删除已退役的 queue/workers 视图、服务端死导出、零消费者兼容字段、重复默认值和客户端 decision 事件镜像。
+- **项目/会话/团队模型写入文档（T-157）**：README、init skill 与按需资源现在与代码同一套契约——看板按项目共享、Team 属于**会话**（没有主/次会话）；每张卡都有 `ownerSession`，派发解析该会话的团队；状态/执行者/角色页按会话聚合所有参与会话并提供会话筛选，卡片带 `ownerSession` 徽标；新会话进入一个有别的会话进行中卡的项目时得到 `stage: "handoff"`，默认不接管；面板只保留**一个**工作区作用域条（自动跟随 + spinner/淡入、未接入显示 setup 卡、失败在条内给出可读错误、尊重 `prefers-reduced-motion`）；`dispatchReady`（Lead + worker）才是 create/start 门禁，reviewer/tester 是阶段角色；状态卡读取真实 `mergeQueue`（无 merger 为 null），不再把派发队列当合并队列。`scripts/test/skill-resources.test.mjs` 在比较生成的 `reference.md` 前先把 CRLF/LF 归一，Windows `core.autocrlf=true` 的检出也能通过。
+- **项目/团队头一致性（T-150）**：header 现在使用 `team.project`/`projectMatch`。当前会话 Team 属于另一个项目时明确显示不一致，并提供「切换项目」（打开项目对话框并预填 Team 所属项目）与「打开所属会话」（复制所属会话 id），不再把「请在该会话中建队」当主提示。同项目只有 Lead，或完全没有 team 数据时，提供「建队」按钮（调用 `bootstrapTeam` 后刷新），并提示 Team 属于会话、不跨会话。团队服务不可用时保持原有说明且不放假按钮；team.project 为空/projectMatch 未知时降级为原提示，不误报。
+- **非 Godot / 无标记仓库的接入指导（T-151）**：`not-a-project` 不再要求「Godot 项目路径」。git 仓库没有标记时，会说明空 `.agents/` 就够（不要求 Godot）、`.agents/` 与 `.worktrees/` 会写入 `.git/info/exclude`，并只在用户同意时提议建空看板，或换一个项目路径。运行时 skill 也写明同样的标记边界（git + `.agents/` 或 `project.godot`）、显式 `project` 备选，以及不要盲跑 `npm run verify`（如 `verify:blender` 缺 Blender 会失败）：先看 package scripts，用 typecheck/test，首次接入在宿主侧实测。
+- **角色技能边界：host skill 只给 Lead（T-149）**：`godot-bridge-task-center` 是 Lead 的接入/拆卡指南，只出现在 Lead 的 Skills 里；worker/reviewer/tester 只列 `profile.skills`，没有项目技能时整个 Skills 段消失（不再出现假 bullet，Rules 的加载指令也只在有 Skills 时出现）。Lead 没有项目技能时仍列 host skill。**列名 ≠ 注入，勾选 ≠ 授权**：skill 正文只有在 agent 调用 skill 工具且 host catalog 可见时才到达；真正的硬边界是 host catalog/工具可用性 + task_center 动作角色门禁，不存在 skill allowlist。worker role brief 与 Lead preview 仍由同一套 section 生成，preview 分开标注规则（host-fixed）与技能（host-injected）。
+- **角色提示词语义：Rules 与 Skills 分开（T-148）**：host-fixed 注入拆成 `Rules:`（board 接口 + 加载下方技能的指令）与 `Skills:`（只列真实 skill 名：宿主运行时 skill `godot-bridge-task-center` + profile 里的项目 skill，去重）。profile 没有 skills 时只列宿主 skill，不再出现假的“load any”bullet。role brief 与 per-task worker brief 共用同一套 sections/parts（rules 在 skills 前），面板 preview 分别标为「规则 / 宿主固定」与「技能 / 宿主注入」。无角色配置的 legacy brief 与技能选择器/目录不变。
+- **调查报告 Markdown：围栏、管道表格与行内格式（T-147）**：报告渲染器现在识别 ``` 与 `~~~`/`~~~~` 围栏（关闭围栏必须同字符且不短于开启）、管道表格（`| a | b |` 头行 + `| --- | --- |` 分隔行，支持 `:---`/`---:` 对齐）、有序列表（`1. `）、引用（`> `）以及行内 `**加粗**`、`*斜体*`/`_斜体_`、`` `代码` ``。表格渲染为真正的 `table/thead/tbody/th/td`（外层可横向滚动），行内格式渲染为 `strong`/`em`/`code` 文本节点——完全不使用 `innerHTML`。未知/格式错误的结构仍按段落保留；只有未闭合围栏才整篇回退为 `<pre>`。T-145 风格的报告（围栏、表格、加粗、行内代码、有序列表）不再裸露原始 Markdown。
+- **首屏 P0：/state 不再探测工作树，懒加载探测端点 + 缓存/single-flight（T-146）**：`/state` 只返回工作树清单（1 次带缓存的 `git worktree list`；每个非 main 条目带 `probed:false` 和 null 的 dirty/merged，或带 `probedAt` 的新鲜缓存结果）。昂贵的 `status`/`merge-base` 移到新的只读 `GET /godot-bridge/task-center/worktrees`：只探测请求里的 `path=`（不传才探全部非 main），且不附带 snapshot。探测按 project+target+HEAD 缓存——普通 45 s、active 工作树 12 s、失败 5 s；时间戳在探测完成后才记录，同一 project 的并发探测共享一个 single-flight。清理使用清单并只探测候选路径，execute 前强制重新校验，结束后失效缓存；合并动作也会失效。状态页工作树卡片不再挂载即自动 dryRun 预检：先显示 pending 行并懒探测陈旧工作树，再显示 clean/dirty/merged/unmerged；清理按钮仍需显式「预检」（dryRun）及其 candidates。首屏不再等 N×2 个 git 进程。
+- **调查卡详情重做为案卷（T-144）**：调查卡详情不再是通用两栏卡片 + 320px 的 `pre` 报告小窗，而是左栏案件索引（240–280px：编号/状态/类型/项目/执行者/基线/目标/用时/交付时间/时间线/报告文件）+ 右栏报告纸。结论摘要在前，正文**完整展开**——删除 `max-height/overflow` 预览窗与 EXCERPT 文案——证据表、产物、probe 提交警告按此顺序跟在正文之后。正文经过一个无依赖、不使用 `innerHTML` 的轻量 Markdown 渲染器（`#`/`##` → `h3`、`###` → `h4`、空行分段、`- ` 列表、``` 代码块 → `pre/code`）；未闭合的代码围栏视为解析失败，回退为保留全文的 `<pre>`。窄于 900px 时索引折叠为顶部 facts 条、报告纸单列，代码块自身横向滚动，面板不会横向溢出。dev 卡详情不变，新样式只用 T-133 token。
+- **工作树卡片重做为清单 + 安全清理（T-143）**：状态页的工作树卡片现在是头部汇总（`N 工作树 · N 活跃 · N 可清理 · N 需确认`）+ 主工作树行 + 活跃任务工作树 + **全部**陈旧工作树逐行展示（任务/类型、路径、分支、HEAD 短 sha、clean/dirty 与 merged/unmerged badge、每行操作），不再是折叠的“陈旧工作树”一行加“清理能力尚未提供”。safe 行提供「清理」并带批量勾选；dirty/unmerged 行提供「强制清理」，必须再点一次确认才会发请求。卡片会用 `worktreesCleanup { dryRun: true }` 自动预检，并以响应里的 `candidates`/`wouldRemove` 决定可用性与原因（不只看 `snapshot.safe`，所以 outside-root/unverified 仍被拒绝），展示将被清理的精确路径；执行时只对选中的 safe 行发 `{ dryRun: false, paths: [...] }`（确认后的 dirty/unmerged 行发 `{ force: true }`），显示 removed/kept/failed 结果，成功后刷新 snapshot，绝不乐观删行。列表在卡片内滚动，新样式只用 T-133 token。
+- **工作树分类与安全清理 API（T-142）**：`/state.worktrees` 现在给每个非 main 工作树补齐 `taskId`（卡片已不在时从目录/分支推导）、`target`、`dirty`（在该工作树内跑 `git status --porcelain`）、`merged`（`merge-base --is-ancestor HEAD <target>`）、`safe` 与 `reason`（`active` / `dirty` / `unmerged` / `safe`；探测无法回答时降级为 `unverified`，绝不猜成 safe）。新增仅用户可用的 `worktreesCleanup`：默认 `{ dryRun: true }` 只返回 `candidates`（每项带 `wouldRemove`/`why`）、`removed`、`kept`、`failed`，不碰任何东西；`dryRun: false` 只移除非 main、非 active、clean+merged 的工作树，删除其已合并分支并 prune 残留登记。dirty 或 unmerged 必须 `force: true`；未合并分支永不被删除（只移除工作树）；项目根之外、主工作树、仍在 running 的卡片一律拒绝。该动作仅用户可用——模型工具不暴露，agent 直接调用报 `user-only`。
+- **按钮文字居中（T-141）**：`.gbt-btn` 是 inline-flex 控件，原来只有 `align-items:center`；T-140 把两个裁决按钮改成等宽（`flex:1 1 0`）后，文字各自靠左，看起来就是偏的。基础规则补上 `justify-content:center`（带图标的按钮仍保留 `gap:5px`），裁决按钮再显式声明 `text-align:center`。不改 DOM、动作、尺寸、颜色或间距——普通按钮与图标按钮都只是文字居中。
+- **执行者页按三层结构重建（T-137）**：现在一眼能回答「哪个项目 / 哪个 Team / 谁在做什么」。Team 头显示面板项目、会话 Team 及其项目、Lead（Lead 名本身就是 `session-…` 时显示「本会话 Lead」+ 短 id + 复制按钮，不再铺整串原始 id）与会话短 id（完整 id 只在 `title`/复制里）；顶部全局 project-team 行同样把 session 形态的 Lead 显示为「本会话 Lead」+ 短 id；容量 chips——`并发 N` 来自 `snapshot.dispatch.maxConcurrent`，`上限 N` 来自 `workers.cap`（`maxWorkAgents` 硬上限；仅当宿主没有该字段时才用 `workerCap`）——外加 live 的 执行中 / 空闲 / 启动中 / 失败。`workers.projectMatch === false` 时给一条克制警告：这些执行者属于请求会话在另一个项目的 Team，绝不静默。原 5 列角色表换成 3 张（有 merger 时 4 张）紧凑卡，只显示 live 的 `执行中 / 空闲 / 有卡 / 队列`，不再有「已配置实例数」——团队规模是派发设置（T-138）。成员列表合并为一张表：角色 · 成员 · 状态 · 当前任务 · 队列；角色 badge 来自 `member.kind`，成员名 mono 截断、title 全名，队列独立成列，空闲成员的当前任务只显示「待命」而不再重复长句。样式只用 T-133 token；角色卡用 `auto-fit` 自动换行，表格在自己的容器内滚动，约 579px 窄面板不会撑破页面。角色编辑页移除了实例数输入，角色页明确「团队规模由派发设置决定」。
+- **执行者团队的项目归属显式化（T-139）**：`/state` 现在给 `workers` 与 `team` 增加 `project`（所展示 Team 的 Lead 会话的 workspace 项目根；未知为 `null`）与 `projectMatch`（等于本次快照项目为 `true`，属于别的项目为 `false`，会话项目无法解析为 `null`）。T-122/T-130 语义不变——成员表仍是**请求会话**的 Team，绝不按项目切换、也没有缓存——只是消除 T-136 背后的静默歧义：面板 pin 项目 A、而会话属于项目 B 时，现在返回 `workers.project = B`、`workers.projectMatch = false`、`team.project = B`、`team.projectMatch = false`，不再给出没有归属的 Team。装饰在 snapshot 里完成（用 `requesterRootOf`/`projectIdOf`），`workerPool` 仍是纯会话读取、不带项目字段。消费这两个字段的面板警告由 T-137 负责。
+- **团队规模移出角色定义（T-138）**：角色 profile 现在只描述**行为**（name/role/stage/prompt/skills/context/permissions），不再带 `instances`。worker 池目标就是派发上限——`min(dispatch.maxConcurrent, dispatch.maxWorkAgents)`——以 `workers.workerCap` / `workers.effectiveWorkerCap` 暴露，旁边的 `workers.cap` 是硬上限 `maxWorkAgents`，另有 `workers.maxConcurrent`。派发从 1 个 worker 起步：有 ready 卡在等且未到 cap 时，每个 pass 只补 1 个；池满时以 `role-full` 回答并带上 cap/live/busy 数字。评审/测试每个会话团队固定 1 个实例（`ensureStageRoles` 传 `count: 1`，阶段队列容量为 1），`bootstrapTeam` 仍只建 1 个 worker。`ensureRole(kind, { count })` 现在由调用方给规模，`workers.roles.desired` 来自派发上限而不是 profile。旧的 `.agents/roles.json` 仍可读取：`instances`/`concurrency` 字段被丢弃、绝不参与调度，并在快照里标记 `deprecated: { instances: 'ignored', movedTo: 'dispatch.maxConcurrent / dispatch.maxWorkAgents' }`；角色配置版本升到 2，保存时写回干净结构。角色 API 对旧客户端传来的 `instances` 接受但忽略，并返回同样的 `deprecated` 标记。
+- **看板卡片裁决区样式（T-140）**：卡片上的评审/测试裁决块不再是把两个裸按钮贴在 meta 下面——现在有自己的分隔与节奏：`0.5px` 上边框 + `10px` 内边距、11px 的安静标题、8px 间距的按钮行，以及两个等宽 30px 按钮。通过评审/测试是卡片的**主操作**（品牌蓝实心），打回/失败保持红色 danger 描边。展开理由表单后依次是小号 secondary label、全宽 token 化 textarea（最小 64px、8px 圆角、可纵向拉伸）和同样的等宽提交/取消行。卡片本身改为 `10px 11px` 内边距、7px 间距，让标题、meta 与裁决区呼吸一致。只用 T-133 的 token，不改交互与 DOM。
+- **窄面板下的看板滚动（T-135）**：看板现在是自己的有界横向滚动容器——`.gbt-boardwrap` 变成 `height:100%`/`min-height:0` 的 flex 列，`.gbt-board` 自己承担溢出滚动（`flex:1 1 auto;min-height:0;overflow:auto`，细滚动条使用主题 token），`.gbt-cards` 可收缩（`flex:1 1 auto;min-height:0`），列内纵向滚动真正生效。kind filter 留在滚动容器上方，不会被横向滚走。新增 `useEffect`（配纯函数 `tcFirstNonEmptyColumn`）：任务数量或 kind filter 变化后把看板停到第一个有卡的列（目标已完整可见则不动，全空回到最左），所以全 done 的板子会直接打开在 131 张卡的『完成』列，而不是一屏空列。
+- **面板配色对齐 DSH 主题（T-133）**：任务中心不再自造主题 token，也不再写死颜色。深色模式下调查筛选条不再是近白横条——容器改为 `transparent`，选中 pill 用 `--dsw-alias-bg-module-platform` + `--dsw-alias-label-primary`，hover 用 `--dsw-alias-interactive-bg-hover`；tabs、chip、pill、计数徽章与选中行改用 module/hover/layer-2 token，替换掉并不存在的 `--dsw-alias-bg-layer-4`；调查 accent 改用品牌蓝 `--dsw-alias-state-business-primary`，删掉写死的青绿；状态色映射到 `--dsw-alias-state-success-primary` / `--dsw-alias-state-warn-label` / `--dsw-alias-state-error-primary`，底统一为中性 module 背景；错误文字改用 `--dsw-alias-state-error-primary`，不再依赖缺失的 `--dsw-alias-label-error`。布局、间距与交互不变。
+- **所有影响卡片的路径都跟随卡片/会话/项目（不再 any-Lead 猜）**：阶段角色按 `(角色类型, ownerSession)` 分组 provision——两个会话的卡同时处于同一阶段时各得一个评审者；ownerless legacy 卡只有「该项目恰好一个活 Lead」时才被采纳，0 个或多个都会记录并跳过。`memberLiveness`、`interruptMemberNamed`（租约交接、阶段阻塞、评审轮次上限）、评审/测试超时 sweep、角色面板（`rolesList`/`rolesReplace`/`rolesDrain`/`rolesReset`、实例列表、花名册、预览 Lead）都按卡片/面板会话解析团队，所以别的 team 里的同名成员不再被判死、不再被中断、也不会被列出或替换。环境探测带上项目：dispatcher 的读数与按卡的脏状态 streak 都按项目隔离，A 的脏检出不会显示到 B（B 干净也不会洗白 A）。`state.memory.projectHint` 只作为路径/显示兜底，另有静态断言禁止它参与团队/Lead 解析。
+
+- **任务中心快照瘦身：只带摘要、详情按需、支持 `since` 增量**：`GET /state` 只返回面板渲染所需字段（不含 spec / acceptance / evidence / 完整 history），并带 `seq` / `full` / `removed`；新增 `GET /task?id=` 按需取单卡完整详情（详情抽屉与编辑表单打开时才拉取，按 `updatedAt` 缓存），`GET /list?status=&cursor=&limit=&q=` 分页返回摘要且搜索在服务端。`/state?since=<seq>` 返回 `{tasks: [变化的卡], removed: [id], full: false}`；seq 缺失或过新、切换项目、增量日志断层时回退 `full: true`。给 agent 的 `board` 动作保持完整详情不变。本仓库真板（84 卡，81 done）经候选路由实测：明细快照 1,275,964 B → 摘要 183,096 B（远低于 200 KB 目标）——`merge.output` / `merge.tests` / merge 文件数组 / `test.evidence` / `review.reasons` 不再进入摘要，只留状态、轮次、时间戳与 `declaredCount` / `actualCount` / `outputLength` / `testsLength` / `evidenceLength`；完整字符串仍由 `/task?id=` 提供。面板用增量游标轮询，不再每 2.5 秒重发明细。
+
+- **任务中心技能正文补齐 Lead 角色与进入流程，并纠正四处误导**：正文开头新增「你是谁：Lead」（Lead 做什么、系统里的其它角色、明确不做什么），随后是进入流程（解析项目根、`openProject`、读 `board`、固定简报模板、无副作用）；把 `pause` 写清为派发器开关、`tick` 为立即 settle 的排查手段，「一次性小改动直接改」改为「任何改动都不要直接提交 target」（应急走独立 hotfix 分支并在守卫里登记例外），`unknown-project` 补充「尚未绑定或路径不对，先 `openProject`」；另补角色槽位串行（`queuePosition`、排队不计沉默）、`merged` 语义（ref 真的前进了，否则 `target-not-advanced`）、每卡可带 `target`，以及禁止给自己开守卫豁免。合并了面板/角色两节重复的 provision 描述，收紧只读 `skillsCatalog` 措辞；动作清单仍由注册表生成。
+
+- **侧边栏入口点名插件**：任务中心的侧边栏文案由 `任务` / `Tasks` 改为 `GodotBridge 任务中心` / `GodotBridge Task Center`，让用户能看出该 UI 入口来自哪个插件；面板内标题仍为 `任务中心` / `Task Center`。
+
+- **看门狗按沉默时间而非墙上时间**：reviewer/tester 每一次可识别的 `task_center` 调用都会续上该阶段的活动时钟（只存内存，宿主重启可能让已经沉默的轮次直接阻塞）。评审沉默 10 分钟提醒、20 分钟警告、再过 2 分钟宽限才阻塞；测试轮 10 分钟提醒、20 分钟 + 同样宽限阻塞，正好踩线的结论不会被丢掉。`passTest` 触发的合并会等足声明的 `verify` 预算，因为 target 移动会重建候选并重跑该检查。
+- **角色 profile 以副本方式修改**：内置 worker / reviewer / tester profile 不可改（`builtin-profile-immutable`）；Fork 生成有名字的草稿副本，保存时一次性创建、绑定阶段并替换在跑实例。面板不再有单独的绑定/应用/替换词汇，只有一个「当前使用」选择器；编辑器两栏：原始提示词与宿主真正注入的文本（由真实 brief 生成器产出）。删掉正在使用的副本会立即回落到内置默认。
+- **面板导航**：五个页签（看板、队列、执行者、状态、角色）。页签不再带计数（数字放在看板表头），「文件锁」页签移除。
 - 板子 schema 升到 v2。读到 v1 会自动迁移（旧状态坍缩到当前词表、`blockedBy` 变成 `dependsOn`、旧 claim 被释放）；未来版本会被拒绝而不是降级。任务 id 由构造保证唯一、`seq` 不会冲突、历史最多保留 120 条。
 - **`submit` 不再是完成**：它进入 REVIEW。任务只有在独立评审通过 **且** 独立测试通过（或用户/merger 手动完成）后才到 DONE。`accept`、`reject`、`requiresReview` 已移除；旧板子里的 `review` 任务迁移为 `done`。
 - **租约最终语义**：运行中的任务持有 60 分钟租约；assignee 的任何活动都会无条件续租，宿主还按固定 5 分钟节奏心跳续租，因此长时间工具运行不会丢 claim。失效租约按 liveness 判定而非只看时钟：holder 仍活着就保住任务（单次尝试 4 小时硬上限，记 `lease-extended`），只有 session 消失/failed 才在中断后交接。同一任务绝不会有两条活跃 agent；交接时若上一尝试留有 commit，则 adopt 其 worktree 与分支。看板暴露 `leaseRemaining`/`leaseReminder`，并记录 `lease-handover`/`attempt-adopt` 事件。
@@ -99,8 +81,23 @@
 - 派发在向进程外发出任何东西之前先 claim、记录投递结果，并在达到尝试预算后把任务置为阻塞，而不是无限重试。
 - **角色管理仅限用户**：`rolesList`/`rolesCreate`/`rolesUpdate`/`rolesDelete`/`rolesBind`/`rolesDrain`/`rolesReplace`/`rolesReset` 与 `skillsCatalog` 从工具枚举中隐藏，对 agent 直接拒绝；profile 保存在写入 `roles.json` 前会完整校验（名称、种类、阶段、实例数、上下文、权限、技能、有限长度 prompt 与模板变量）。
 
+### 移除
+
+- 文件锁的手动面：`lock` / `unlock` / `forceUnlock` 动作与「文件锁」页签移除。加锁完全自动；`locks` 仅保留为只读诊断。
+- `/task` 斜杠命令与 `@deepseek-ai/dsh-llm` peer 依赖。
+- 示例 store、种子板、模拟/重置控件以及 `__fixture` 测试接缝。
+- 五列 submit-即-完成 的旧看板与 `verify-<id>` 自测 worktree：阶段机的独立候选取代了它们。
+
 ### 修复
 
+- 修复 target drift 后 tester delivery 不稳定：不会再出现 live tester 但 `deliveredTo=null`，旧轮次会先释放再投递新轮次。
+- 修复 `/meta` 冷启动随 session 数增长的问题；host catalog 变慢时降级为有界 partial 结果，不再阻塞面板。
+- **目标分支历史守卫登记带外的首帧提交（T-188/T-189）**：`feat(task-center): progressive first paint and header loading states`（`2fd46bb`）在评审管线超时期间以直接提交落到 `feat/task-center-v2`，守卫因此把目标分支顶端报为不可追溯，T-188/T-189 的 `npm test` 无法通过。现已在 `EMERGENCY_EXCEPTIONS` 中登记该提交及其理由与覆盖卡片；扫描规则未改，其他直接提交仍会被拒绝。
+- **任务中心面板不再直出服务端英文提示**：面板路由（`unknown-project`、`content-type`、`origin`、`bad-request`、`no-action`）改为返回稳定的 `code` 与可选 `params`，不再硬编码英文句子；浏览器半按 code 从双语 `TC_DICT`（`err_*` 条目）渲染，遇到未知 code 回退显示服务端 `message`（兼容新旧宿主）。给 agent 的工具错误仍保持英文（受众不同；500 `failed` 携带的是异常诊断文本，不是 UI 文案）。
+
+- 角色页在保存被拒后可能显示假的「保存 ✓」横幅；现在横幅反映真实结果。
+- 角色页对内置 profile 可能渲染空左栏、重复锚点与双层卡片；空态、分段渲染与单卡片已修正，注入预览也不会再显示另一个身份的文本。
+- 任务详情过去是固定 400 px 抽屉；现在是按容器宽度自适应的宽浮层（<900 px 时全屏）。
 - 派发忽略优先级，且一次 pass 可能把多个就绪任务交给同一个空闲成员。
 - WorkAgent 提交可能被拒绝：板子存的是 Team 成员名，而工具侧量的是 session id；现在两边身份都会记录。
 - 任务租约过期从不回收；面板的新建/释放/提交/解除阻塞/重开动作与宿主词汇表不一致。
@@ -108,12 +105,6 @@
 - 从任务中心切到对话页再切回来时，视图与选中的任务会重置回看板；现在两者都能跨 remount 保留。
 - 已 submit 的任务可能永久停在 REVIEW 或 TESTING 而没有任何结论；超时策略现在先提醒一次，然后连同轮次与候选状态一起阻塞待人工处理。
 - worktree 创建失败可能残留已登记的 worktree、半建的分支或陈旧锁，从而破坏该仓库后续所有派发；现在会回滚、重试一次，并按仓库串行创建。
-
-### 移除
-
-- `/task` 斜杠命令与 `@deepseek-ai/dsh-llm` peer 依赖。
-- 示例 store、种子板、模拟/重置控件以及 `__fixture` 测试接缝。
-- 五列 submit-即-完成 的旧看板与 `verify-<id>` 自测 worktree：阶段机的独立候选取代了它们。
 
 ## [0.2.1] - 2026-10-24
 
@@ -265,7 +256,7 @@
 - `godot_manage_input_map` 使用正确的 Godot 4 键码（修复 godot-mcp 的 Godot 3 基线 bug）。
 - 双语文档（README / install / ARCHITECTURE / COVERAGE），含安装与移除指南；`cordis.patch.yml` 纳入发布 `files`。
 
-[0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.0...v0.3.0
+[0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.1...v0.3.0
 [0.2.0]: https://github.com/Smalldy/godot-bridge/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Smalldy/godot-bridge/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Smalldy/godot-bridge/compare/v0.1.6...v0.1.7
