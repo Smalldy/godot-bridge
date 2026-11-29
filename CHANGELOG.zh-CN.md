@@ -7,11 +7,17 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
+### 修复
+
+- **旧宿主不再在导入时崩溃**：缺少 `schemastery.volatile` 时，`godotPath` 保持普通配置字段，插件以兼容模式加载并打印告警，而不是抛出 `TypeError: ...volatile is not a function`。任务中心仍要求 DSH 0.2.2-rc.2+。
+
 ## [0.3.0] - 2026-11-29
 
 ### 破坏性变更
 
-- **DSH 0.2.2-rc.2 成为最低运行时**（具名子代理 / AgentTeam 重构版）：`@deepseek-ai/dsh-tools` peer 提升到 `>=0.2.2-rc.2`，移除旧 `settings.register` 兜底和 `.volatile()` 特性探测，`godot_set_engine_path` 只返回 `persisted: 'profile-patch'`。DSH 0.1.x 安装会被宿主以可读的 peer 范围消息 skip；请先升级 DSH 再升级插件。旧 `godot-bridge:` settings 段不会按 entry id 迁移，但 `godotPath` 为空时插件会把仍存在的记录值写回一次。
+- **DSH 0.2.2-rc.2 成为最低运行时**（具名子代理 / AgentTeam 重构版）：`@deepseek-ai/dsh-tools` peer 提升到 `>=0.2.2-rc.2`，移除旧 `settings.register` 兜底和 `.volatile()` 特性探测，`godot_set_engine_path` 只返回 `persisted: 'profile-patch'`。DSH 0.1.x 不受支持；执行 peer 范围检查的宿主会以可读消息 skip。请先升级 DSH 再升级插件。旧 `godot-bridge:` settings 段不会按 entry id 迁移，但 `godotPath` 为空时插件会把仍存在的记录值写回一次。
 
 ### 新增
 
@@ -262,6 +268,7 @@
 - `godot_manage_input_map` 使用正确的 Godot 4 键码（修复 godot-mcp 的 Godot 3 基线 bug）。
 - 双语文档（README / install / ARCHITECTURE / COVERAGE），含安装与移除指南；`cordis.patch.yml` 纳入发布 `files`。
 
+[0.3.1]: https://github.com/Smalldy/godot-bridge/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.1...v0.3.0
 [0.2.0]: https://github.com/Smalldy/godot-bridge/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Smalldy/godot-bridge/compare/v0.1.7...v0.1.8

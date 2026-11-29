@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-29
+
+### Fixed
+
+- **Older hosts no longer fail at import**: when `schemastery.volatile` is unavailable, `godotPath` stays a plain config field and the plugin loads in compatibility mode with a warning instead of throwing `TypeError: ...volatile is not a function`. DSH 0.2.2-rc.2+ is still required for the task center.
+
 ## [0.3.0] - 2026-11-29
 
 ### Breaking
 
-- **DSH 0.2.2-rc.2 is now the minimum runtime** (the named-subagent / AgentTeam refactor): the `@deepseek-ai/dsh-tools` peer is `>=0.2.2-rc.2`, the legacy `settings.register` fallback and `.volatile()` feature probe are removed, and `godot_set_engine_path` only reports `persisted: 'profile-patch'`. DSH 0.1.x installations are skipped by the host with a readable peer-range message; upgrade DSH before upgrading the plugin. A legacy `godot-bridge:` settings section is not migrated by entry id, but if `godotPath` is empty the plugin writes a surviving recorded path back once.
+- **DSH 0.2.2-rc.2 is now the minimum runtime** (the named-subagent / AgentTeam refactor): the `@deepseek-ai/dsh-tools` peer is `>=0.2.2-rc.2`, the legacy `settings.register` fallback and `.volatile()` feature probe are removed, and `godot_set_engine_path` only reports `persisted: 'profile-patch'`. DSH 0.1.x is unsupported; a host that enforces the peer range skips the bundle with a readable message. Upgrade DSH before upgrading the plugin. A legacy `godot-bridge:` settings section is not migrated by entry id, but if `godotPath` is empty the plugin writes a surviving recorded path back once.
 
 ### Added
 
@@ -262,6 +268,7 @@ Initial release — a standard DSH bundle that replaces the godot-mcp MCP server
 - Correct Godot 4 keycodes in `godot_manage_input_map` (fixes godot-mcp's Godot 3 baseline bug).
 - Bilingual documentation (README / install / ARCHITECTURE / COVERAGE) incl. install and uninstall guides; `cordis.patch.yml` included in published `files`.
 
+[0.3.1]: https://github.com/Smalldy/godot-bridge/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.1...v0.3.0
 [0.2.0]: https://github.com/Smalldy/godot-bridge/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Smalldy/godot-bridge/compare/v0.1.7...v0.1.8
