@@ -29,6 +29,7 @@
 import { defineTool as defineToolOfficial } from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
 import { readFileSync, existsSync } from 'node:fs'
+import { buildConfig } from './config-schema.mjs'
 import {
   buildLaunchArgv,
   classifyDebuggerExit,
@@ -63,22 +64,37 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
  * Godot-needing tools fall back to resolving `godot` on PATH. (Plain ESM — no
  * TS interface.)
  */
-// `godotPath` is a VOLATILE field: the settings form projects volatile fields,
-// and such a field is updated in place without remounting the plugin (the
-// resolved value is a frozen `{ get() }` reference), so the live value is read
-// through that reference.
-const godotPathField = Schema.string().default('').volatile()
-export const Config = Schema.object({
-  godotPath: godotPathField,
-})
+// `godotPath` is VOLATILE when the host supports it. Build the exported
+// Config through the injectable helper so an older schemastery copy cannot
+// throw at import; the live value is read through the frozen { get() } ref.
+const runtimeConfig = buildConfig(Schema)
+const supportsVolatile = runtimeConfig.supportsVolatile
+export const Config = runtimeConfig.Config
 
 export function apply(ctx, config) {
+  try {
+    return applyRuntime(ctx, config)
+  } catch (error) {
+    try {
+      ctx.logger.error('[godot-bridge] apply failed; the host stays up but this plugin may be partially initialized: ' + String((error && error.stack) || error))
+    } catch (e) {}
+    return undefined
+  }
+}
+
+function applyRuntime(ctx, config) {
   const subprocess = ctx.subprocess
   const timer = ctx.timer
   const tools = ctx.tools
   if (subprocess === undefined || timer === undefined || tools === undefined) return
 
   const PORT = 9090
+
+  if (!supportsVolatile) {
+    try {
+      ctx.logger.warn('[godot-bridge] DSH 0.2.2-rc.2+ is required: schemastery.volatile is unavailable; the plugin loaded in compatibility mode. Update DSH to use the task center.')
+    } catch (e) {}
+  }
 
   // ── engine-path configuration (user-owned) ─────────────────────────────
   // godotPath is OPTIONAL and user-owned. Godot is a portable exe that can live
