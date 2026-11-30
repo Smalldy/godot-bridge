@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Older hosts no longer fail at import**: when `schemastery.volatile` is unavailable, `godotPath` stays a plain config field and the plugin loads in compatibility mode with a warning instead of throwing `TypeError: ...volatile is not a function`. DSH 0.2.2-rc.2+ is still required for the task center.
+- **Older hosts no longer fail at import**: when `schemastery.volatile` is unavailable, `godotPath` stays a plain config field and the plugin loads in compatibility mode with a warning instead of throwing `TypeError: ...volatile is not a function`. DSH 0.2.2-rc.2+ is still required for the task center.- **Stale environment banner**: `/state` now trusts a dispatcher environment reading only while it is at most 30 seconds old; otherwise it falls back to a direct worktree probe. A stopped or stuck dispatch pass can no longer keep showing a stale "main tree dirty" warning.
+
 
 ## [0.3.0] - 2026-11-29
 

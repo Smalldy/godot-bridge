@@ -11,7 +11,8 @@
 
 ### 修复
 
-- **旧宿主不再在导入时崩溃**：缺少 `schemastery.volatile` 时，`godotPath` 保持普通配置字段，插件以兼容模式加载并打印告警，而不是抛出 `TypeError: ...volatile is not a function`。任务中心仍要求 DSH 0.2.2-rc.2+。
+- **旧宿主不再在导入时崩溃**：缺少 `schemastery.volatile` 时，`godotPath` 保持普通配置字段，插件以兼容模式加载并打印告警，而不是抛出 `TypeError: ...volatile is not a function`。任务中心仍要求 DSH 0.2.2-rc.2+。- **陈旧的环境提示**：`/state` 只信任 30 秒内的调度器环境读取；过期时回退到直接 worktree 探测。停止或卡住的派发过程不会再让“主树有未提交改动”的旧提示一直存在。
+
 
 ## [0.3.0] - 2026-11-29
 

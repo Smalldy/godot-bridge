@@ -43,6 +43,7 @@ import { buildBoardSummary, buildTaskDetail, buildTaskSummary } from './read-mod
 // T-201: the sole card-status write entry (base-only drift is a transition too).
 import { blockedReasonOf, enterState, isMergeReason } from './state-machine.mjs'
 import * as locks from './locks.mjs'
+import { isFreshEnvironmentReading } from './environment.mjs'
 import { ACTIONS, AGENT_ACTIONS, DEV_ONLY_ACTIONS, READ_ACTIONS, USER_ONLY_ACTIONS } from './actions/registry.mjs'
 import { createReadActions } from './actions/read.mjs'
 import { createDecisionActions } from './actions/decisions.mjs'
@@ -3607,8 +3608,7 @@ export function createApi(ctx, options) {
     // The dispatcher probes once per running pass; its reading is the one to show —
     // but ONLY when that probe names this project. Streaks (retrying/escalated/
     // dirty) are already project-filtered by the dispatcher status.
-    const sameProject = fromDispatcher !== null && typeof fromDispatcher.project === 'string' && fromDispatcher.project !== '' && fromDispatcher.project === projectId
-    if (sameProject && typeof fromDispatcher.checkedAt === 'string') {
+    if (isFreshEnvironmentReading(fromDispatcher, projectId, now)) {
       return {
         project: projectId,
         clean: fromDispatcher.clean === true,
