@@ -7,6 +7,12 @@ PR 说明模板 / pull-request template.
 发布前搜一遍：请 / 你 / 帮我 / 需要维护者 / 本机确认。
 -->
 
+## 分支 / Branch
+
+- Source branch:
+- Base branch: `develop` / `main` (release or hotfix) / `release/x.y.z`
+- Intended release: `x.y.z`
+
 ## 现象 / Symptom
 
 <!-- 用户能看到什么：哪些工具消失、日志里哪一行报错、哪个 profile、什么安装方式（link: / tarball / github）。 -->

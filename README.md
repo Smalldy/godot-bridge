@@ -188,6 +188,7 @@ Godot executable resolution: per-tool `godot_path` argument → the `godotPath` 
 
 ## Further reading
 
+- [Contributing and branch model](CONTRIBUTING.md)
 - [Task Center internals](docs/TASK-CENTER.md)
 - [Internals](docs/INTERNALS.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)

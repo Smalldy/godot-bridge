@@ -189,6 +189,7 @@ Godot 可执行文件解析顺序：每次调用的 `godot_path` 参数 → `god
 
 ## 延伸阅读
 
+- [贡献与分支模型](CONTRIBUTING.zh-CN.md)
 - [任务中心深入实现](docs/TASK-CENTER.zh-CN.md)
 - [深入实现](docs/INTERNALS.zh-CN.md)
 - [故障排查](docs/TROUBLESHOOTING.zh-CN.md)

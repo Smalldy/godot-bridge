@@ -13,9 +13,11 @@ whenToUse: 在本仓库（或同类 DSH 插件仓库）里开始一项改动、�
 
 ## 1. 开工
 
-1. 从 `main` 切分支，名字体现意图：
-   - `fix/<主题>`（如 `fix/dsh-0.2-compat`）
-   - `feat/<主题>`、`docs/<主题>`、`chore/<主题>`
+1. 默认从 `develop` 切分支；只有生产 hotfix 从 `main` 切：
+   - `feat/<主题>`、`fix/<主题>`、`docs/<主题>`、`chore/<主题>` → `develop`
+   - `release/x.y.z` 从 `develop` 切，PR 到 `main`，发布后回合并 `develop`
+   - `hotfix/x.y.z` 从 `main` 切，PR 到 `main`，发布后回合并 `develop`
+   - 分支模型见仓库 `CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`
 2. 先跑一遍仓库自检，确认起点是干净的：
    ```sh
    npm run check        # 静态契约检查（若仓库提供）
@@ -98,7 +100,7 @@ whenToUse: 在本仓库（或同类 DSH 插件仓库）里开始一项改动、�
 1. 递增 `package.json` 的 `version`——插件启动时的更新提示以它为发布标记。
 2. 双语 CHANGELOG（`CHANGELOG.md` + `CHANGELOG.zh-CN.md`）同批更新，补版本对比链接。
 3. 若改了依赖契约或 peer 范围，确认 `npm run check` 与诊断脚本仍通过。
-4. 合并 PR、同步 `main`。
+4. 合并 PR 到 `main`（release/hotfix）、同步 `main`，并把 `main` 回合并到 `develop`。
 5. 发布后核对：插件页版本号、新会话工具齐备、更新提示按预期出现。
 
 ## 6. 通用纪律
