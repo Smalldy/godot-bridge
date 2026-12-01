@@ -53,7 +53,7 @@ test('the prototype is a self-contained page with the four-column workflow shell
 })
 
 test('the page carries the form controls and the user-facing copy the workflow needs', () => {
-  for (const id of ['version-number', 'version-date', 'version-scope', 'branch-name', 'branch-commit', 'branch-target', 'preview-confirm', 'drawer-close']) {
+  for (const id of ['version-number', 'version-date', 'version-scope', 'branch-name', 'branch-commit', 'branch-target', 'preview-confirm', 'preview-ack', 'preview-ack-wrap', 'preview-ack-label', 'drawer-close']) {
     assert.match(html, new RegExp('id="' + id + '"'), 'control #' + id)
   }
   for (const label of ['for="version-number"', 'for="version-date"', 'for="version-scope"', 'for="branch-name"', 'for="branch-commit"', 'for="branch-target"']) {
@@ -68,6 +68,8 @@ test('the page carries the form controls and the user-facing copy the workflow n
   }
   assert.match(html, /@media \(prefers-reduced-motion:reduce\)/)
   assert.match(html, /aria-live="polite"/)
+  assert.match(html, /<br>冻结只锁定截止提交/, 'the lede breaks into two balanced lines')
+  assert.match(html, /id="preview-ack-label"/)
 })
 
 test('both inline scripts compile and the layout pins the four columns inside the viewport', () => {
@@ -90,6 +92,8 @@ test('the initial model has the planned, frozen and released versions plus three
   assert.equal(frozen.cutoff, 'c91d2a')
   assert.equal(released.status, 'released')
   assert.equal(released.tag, 'v0.3.0')
+  assert.equal(frozen.checks.find((check) => check.key === 'changelog').hint, '0.4.0')
+  assert.equal(released.checks.find((check) => check.key === 'changelog').hint, '0.3.0', 'the released record carries its own changelog version')
   assert.equal(state.branches.length, 3)
   assert.equal(model.activeBranches(state).length, 2)
   assert.equal(model.branchById(state, 'feature-inventory').status, 'merged')
@@ -116,9 +120,10 @@ test('the freeze preview states the cutoff and the commit boundary without mutat
   assert.equal(frozen.version.cutoff, '8e41b7')
   assert.equal(model.releaseProgress(frozen.version).done, 0)
   assert.equal(model.releaseProgress(frozen.version).total, 6)
+  assert.equal(frozen.version.checks.find((check) => check.key === 'changelog').hint, '0.5.0', 'the frozen checks follow the version number')
 })
 
-test('the release preview names the tag and archive action without mutating state', () => {
+test('the release preview names the tag, warns about unmerged branches and requires acknowledgement', () => {
   const state = model.createInitialState()
   const preview = model.buildReleasePreview(state, 'v0.4.0')
   assert.equal(preview.ok, true)
@@ -126,15 +131,43 @@ test('the release preview names the tag and archive action without mutating stat
   const copy = preview.facts.concat(preview.steps, [preview.warning]).join(' ')
   assert.match(copy, /tag v0\.4\.0/)
   assert.match(copy, /已发布/)
+  assert.equal(preview.requiresAcknowledgement, true, 'an unmerged target branch needs explicit acknowledgement')
+  assert.equal(preview.unmerged.length, 1)
+  assert.equal(preview.unmerged[0].name, 'fix-save-corruption')
+  assert.match(preview.warning, /fix-save-corruption/)
+  assert.match(preview.warning, /不会进入 v0\.4\.0/)
+  assert.equal(preview.facts.find((fact) => fact.label === '未合并').value, 'fix-save-corruption')
+  assert.match(preview.acknowledgementLabel, /fix-save-corruption/)
+  assert.match(preview.steps.join(' '), /不进入本次发布/)
   assert.equal(model.versionById(state, 'v0.4.0').status, 'frozen', 'preview alone changes nothing')
   assert.equal(model.buildReleasePreview(state, 'v0.5.0').ok, false, 'a planned version cannot release')
-  const released = model.releaseVersion(state, 'v0.4.0', '2026-12-02')
+  const blocked = model.releaseVersion(state, 'v0.4.0', '2026-12-02')
+  assert.equal(blocked.ok, false, 'the model refuses a release that excludes an unmerged branch')
+  assert.equal(blocked.needsAcknowledgement, true)
+  assert.equal(model.versionById(state, 'v0.4.0').status, 'frozen')
+  const released = model.releaseVersion(state, 'v0.4.0', '2026-12-02', { acknowledgeUnmerged: true })
   assert.equal(released.ok, true)
   assert.equal(released.version.status, 'released')
   assert.equal(released.version.tag, 'v0.4.0')
   assert.equal(released.version.releasedAt, '2026-12-02')
   assert.equal(model.releaseProgress(released.version).done, 6)
   assert.equal(model.buildReleasePreview(state, 'v0.4.0').ok, false, 'a released version cannot release twice')
+})
+
+test('a released target reports the stranded branch honestly and refuses the merge', () => {
+  const state = model.createInitialState()
+  const released = model.releaseVersion(state, 'v0.4.0', '2026-12-02', { acknowledgeUnmerged: true })
+  assert.equal(released.ok, true)
+  const stranded = model.branchById(state, 'fix-save-corruption')
+  assert.equal(stranded.status, 'active')
+  assert.equal(stranded.target, 'v0.4.0')
+  const targetCheck = model.branchChecks(state, stranded).find((check) => check.label === '目标版本状态')
+  assert.equal(targetCheck.done, false)
+  assert.match(targetCheck.hint, /已发布/)
+  const merge = model.buildMergePreview(state, 'fix-save-corruption')
+  assert.equal(merge.ok, false, 'a branch cannot merge into a released target')
+  assert.match(merge.error, /已发布/)
+  assert.equal(model.releaseVersion(state, 'v0.4.0', '2026-12-02', { acknowledgeUnmerged: true }).ok, false)
 })
 
 test('creating a version validates the number and date and appends it to the plan', () => {
@@ -156,6 +189,7 @@ test('creating a version validates the number and date and appends it to the pla
 test('creating a branch validates name, source commit and target version, then records the fromCommit', () => {
   const state = model.createInitialState()
   assert.equal(model.validateBranchInput({ name: 'Feature Weather', from: '8e41b7', target: 'v0.5.0' }, state).ok, false)
+  assert.match(model.validateBranchInput({ name: 'ab', from: '8e41b7', target: 'v0.5.0' }, state).errors.name, /3–40/, 'the hint matches the three-character minimum')
   assert.equal(model.validateBranchInput({ name: 'feature-weather', from: 'ffffff', target: 'v0.5.0' }, state).ok, false)
   assert.equal(model.validateBranchInput({ name: 'feature-weather', from: '8e41b7', target: 'v0.3.0' }, state).ok, false, 'released target is refused')
   const created = model.createBranch(state, { name: 'feature-weather', from: '8e41b7', target: 'v0.5.0' })
@@ -207,6 +241,10 @@ test('the UI script wires the cards, dialogs, preview and drawer entry points', 
   assert.match(uiSource, /dialog-branch/)
   assert.match(uiSource, /dialog-preview/)
   assert.match(uiSource, /preview-confirm/)
+  assert.match(uiSource, /preview-ack/)
+  assert.match(uiSource, /requiresAcknowledgement/)
+  assert.match(uiSource, /acknowledgeUnmerged/)
+  assert.match(uiSource, /已发布，不能合并；请为新版本创建分支/)
   assert.match(uiSource, /drawer-layer/)
   assert.match(uiSource, /buildFreezePreview/)
   assert.match(uiSource, /buildReleasePreview/)
