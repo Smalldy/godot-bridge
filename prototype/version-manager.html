@@ -1,0 +1,1668 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Starfall · 版本发布工作流</title>
+<style>
+:root{
+  --bg:#f6f3ec;
+  --card:#fffdf8;
+  --card-soft:#fbf9f3;
+  --ink:#27312d;
+  --ink-2:#46524c;
+  --muted:#6b726b;
+  --muted-2:#7a7264;
+  --line:#ded8ca;
+  --line-soft:#e9e3d7;
+  --coral:#c2553a;
+  --coral-bright:#d9684b;
+  --coral-text:#b94e33;
+  --coral-soft:#f5ded4;
+  --green:#4b7a5c;
+  --green-text:#3f6a4f;
+  --green-soft:#dcebdd;
+  --blue:#3d6878;
+  --blue-soft:#dce9ed;
+  --amber:#a7792d;
+  --amber-soft:#f5e9ce;
+  --shadow:0 1px 2px rgba(39,49,45,.04),0 8px 24px rgba(39,49,45,.05);
+  --shadow-lg:0 24px 60px rgba(39,49,45,.18);
+  --sans:"Avenir Next","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:"SF Mono","JetBrains Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:12px;line-height:1.5;overflow:hidden;-webkit-font-smoothing:antialiased}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(900px 480px at 12% -8%,rgba(255,255,255,.86),transparent 60%),radial-gradient(760px 420px at 92% 0%,rgba(245,222,212,.36),transparent 62%)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
+::selection{background:rgba(194,85,58,.18)}
+.app{height:100vh;min-width:0;display:flex;flex-direction:column}
+.top{height:64px;flex:none;display:flex;align-items:center;gap:18px;padding:0 28px;border-bottom:1px solid var(--line);background:rgba(246,243,236,.84);backdrop-filter:blur(14px);position:relative;z-index:10}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.logo{width:32px;height:32px;flex:none;border-radius:10px;background:var(--ink);color:#fff;display:grid;place-items:center;font:600 13px var(--mono);letter-spacing:.02em;box-shadow:0 6px 14px rgba(39,49,45,.18)}
+.brand-name{font-size:14px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.brand-sub{font-size:11px;color:var(--muted);margin-top:1px;white-space:nowrap}
+.top-meta{margin-left:auto;display:flex;align-items:center;color:var(--muted);font-size:11px;white-space:nowrap}
+.top-meta .item{display:flex;gap:5px;align-items:baseline;padding:0 12px;border-left:1px solid var(--line)}
+.top-meta .item:first-child{border-left:0;padding-left:0}
+.top-meta b{color:var(--ink);font-weight:600;font-family:var(--mono);font-size:11px}
+.top-actions{display:flex;gap:8px;margin-left:16px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:34px;padding:0 13px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:11.5px;font-weight:550;box-shadow:0 1px 0 rgba(39,49,45,.03);transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease;white-space:nowrap}
+.btn:hover{border-color:#cfc7b6;background:#fffefb;transform:translateY(-1px);box-shadow:0 4px 12px rgba(39,49,45,.06)}
+.btn:active{transform:translateY(0)}
+.btn.primary{background:var(--coral);border-color:var(--coral);color:#fff;font-weight:600;box-shadow:0 6px 16px rgba(194,85,58,.2)}
+.btn.primary:hover{background:#b94e33;border-color:#b94e33;box-shadow:0 8px 20px rgba(194,85,58,.24)}
+.btn.ghost{background:transparent;box-shadow:none}
+.btn.block{width:100%}
+.page{flex:1;min-height:0;display:flex;flex-direction:column;gap:14px;padding:20px 28px 22px}
+.page-head{flex:none;display:flex;align-items:flex-end;gap:24px}
+.eyebrow{font:600 11px var(--mono);letter-spacing:.14em;color:var(--coral-text);margin-bottom:7px;white-space:nowrap}
+.page-head h1{margin:0;font-size:30px;line-height:1.05;letter-spacing:-.04em;font-weight:650}
+.lede{margin:0 0 1px auto;max-width:440px;text-align:right;color:var(--muted);font-size:11.5px;line-height:1.75}
+.rail{flex:none;height:46px;display:flex;align-items:center;padding:0 12px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);min-width:0}
+.rail-step{display:flex;align-items:center;gap:8px;padding:0 13px;white-space:nowrap;font-size:11px;color:var(--muted)}
+.rail-step .n{width:20px;height:20px;flex:none;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line);font:600 11px var(--mono);background:#f7f4ed;color:var(--muted);transition:background .2s ease,color .2s ease,border-color .2s ease}
+.rail-step b{font-weight:600;color:var(--ink-2)}
+.rail-step .count{font:500 11px var(--mono);color:var(--muted-2);margin-left:1px}
+.rail-step.is-active b{color:var(--ink)}
+.rail-step.is-active .n{background:var(--ink);border-color:var(--ink);color:#fff}
+.rail-sep{height:1px;flex:1;min-width:10px;background:var(--line)}
+.rail-summary{margin-left:auto;padding-left:14px;border-left:1px solid var(--line);display:flex;align-items:center;gap:9px;font-size:11px;color:var(--muted);white-space:nowrap}
+.rail-summary b{color:var(--ink);font-family:var(--mono);font-weight:600}
+.rail-summary .mini{width:54px;height:4px;border-radius:99px;background:#eee8dd;overflow:hidden;flex:none}
+.rail-summary .mini i{display:block;height:100%;background:var(--coral-bright);border-radius:99px;animation:grow .5s ease both}
+.rail-summary .mini i.green{background:var(--green)}
+.workspace{flex:1;min-height:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:14px}
+.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;min-width:0;min-height:0}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;background:rgba(255,253,248,.55);border:1px solid var(--line);border-radius:13px;padding:10px}
+.col-head{flex:none;display:flex;align-items:center;gap:7px;padding:2px 4px 0;min-width:0}
+.col-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--muted)}
+.col[data-stage="planned"] .col-dot{background:var(--blue)}
+.col[data-stage="dev"] .col-dot{background:var(--amber)}
+.col[data-stage="frozen"] .col-dot{background:var(--coral-bright)}
+.col[data-stage="released"] .col-dot{background:var(--green)}
+.col-head b{font-size:12px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.col-count{margin-left:auto;font:500 11px var(--mono);color:var(--muted-2);background:#f1ece1;border-radius:99px;padding:2px 7px;min-width:22px;text-align:center}
+.col-sub{flex:none;font-size:11px;color:var(--muted);padding:2px 4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.col-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:0 2px 2px;scrollbar-width:thin;scrollbar-color:#d8d1c2 transparent}
+.col-body::-webkit-scrollbar{width:5px}
+.col-body::-webkit-scrollbar-thumb{background:#d8d1c2;border-radius:99px}
+.col-add{flex:none;margin-top:8px;width:100%;border:1px dashed #d7cfbf;background:transparent;color:var(--muted);border-radius:10px;padding:9px 10px;font-size:11px;display:flex;align-items:center;justify-content:center;gap:6px;transition:border-color .16s ease,color .16s ease,background .16s ease}
+.col-add:hover{border-color:var(--coral-bright);color:var(--coral-text);background:rgba(245,222,212,.28)}
+.card{position:relative;flex:none;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow);transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.card:hover{transform:translateY(-2px);box-shadow:0 12px 26px rgba(39,49,45,.09);border-color:#d2caba}
+.card.is-selected{border-color:rgba(194,85,58,.6);box-shadow:0 0 0 2px rgba(194,85,58,.14),0 10px 22px rgba(39,49,45,.08)}
+.card.is-flash{animation:card-in .7s ease}
+.card-main{padding:11px 11px 0;border-radius:11px 11px 0 0;cursor:pointer;min-width:0}
+.card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.vtag{font:600 13px var(--mono);letter-spacing:-.02em;white-space:nowrap}
+.state-tag{font:600 11px var(--mono);letter-spacing:.03em;padding:3px 6px;border-radius:5px;background:var(--blue-soft);color:var(--blue);white-space:nowrap}
+.state-tag.frozen{background:var(--coral-soft);color:#8e3c27}
+.state-tag.released{background:var(--green-soft);color:var(--green-text)}
+.card-scope{margin:6px 0 0;font-size:11.5px;font-weight:550;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-meta{margin:4px 0 0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-stats{display:flex;flex-wrap:wrap;gap:10px;margin-top:9px;font-size:11px;color:var(--muted)}
+.card-stats b{color:var(--ink-2);font-weight:600;font-family:var(--mono);font-size:11px}
+.card-progress{margin-top:10px;padding-top:9px;border-top:1px solid var(--line-soft)}
+.card-progress .row{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;color:var(--muted);margin-bottom:5px}
+.card-progress .row b{font:600 11px var(--mono);color:var(--ink-2)}
+.bar{height:5px;border-radius:99px;background:#eee8dd;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--coral-bright);border-radius:99px;animation:grow .5s ease both}
+.bar.green i{background:var(--green)}
+.merged{margin-top:9px;padding-top:8px;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:5px}
+.merged-branch{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:0;border:0;background:none;font-size:11px;color:var(--muted);text-align:left;cursor:pointer}
+.merged-branch .dot{width:5px;height:5px;flex:none;border-radius:50%;background:var(--green)}
+.merged-name{font-family:var(--mono);font-size:11px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.merged-branch:hover .merged-name,.merged-branch.is-selected .merged-name{color:var(--coral-text);font-weight:600}
+.merged-state{margin-left:auto;flex:none;font-size:11px;color:var(--green-text)}
+.release-line{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:11px;color:var(--green-text);min-width:0}
+.release-line .dot{width:5px;height:5px;flex:none;border-radius:50%;background:var(--green)}
+.release-hash{margin-top:5px;font:11px var(--mono);color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-action{margin:10px 11px 10px;padding:0;border:0;background:none;color:var(--coral-text);font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:3px;transition:gap .15s ease,color .15s ease}
+.card-action:hover{gap:6px;color:#8e3c27}
+.card-action .arrow{font-family:var(--sans)}
+.branch-card{flex:none;min-width:0;background:var(--card-soft);border:1px solid #e5dfd3;border-radius:10px;transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.branch-card:hover{transform:translateY(-2px);box-shadow:0 10px 20px rgba(39,49,45,.07);border-color:#d5cdbd}
+.branch-card.is-selected{border-color:rgba(194,85,58,.58);box-shadow:0 0 0 2px rgba(194,85,58,.13)}
+.branch-card.is-flash{animation:card-in .7s ease}
+.branch-main{padding:10px;border-radius:10px;cursor:pointer;min-width:0}
+.branch-top{display:flex;align-items:center;gap:6px;min-width:0}
+.branch-top .dot{width:5px;height:5px;flex:none;border-radius:50%;background:var(--amber)}
+.branch-name{font:600 11px var(--mono);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.branch-meta{display:flex;justify-content:space-between;gap:8px;margin-top:5px;font-size:11px;color:var(--muted)}
+.branch-from{margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:11px var(--mono);color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.branch-from b{color:var(--ink-2);font-weight:500}
+.branch-target.is-released{color:var(--coral-text)}
+.empty{border:1px dashed #d7cfbf;border-radius:10px;padding:14px 11px;color:var(--muted);font-size:11px;line-height:1.65}
+.empty b{display:block;color:var(--ink-2);font-size:11px;font-weight:600;margin-bottom:3px}
+.inspector{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:13px;box-shadow:var(--shadow);overflow:hidden}
+.ins-head{flex:none;padding:16px 16px 13px;border-bottom:1px solid var(--line-soft)}
+.ins-kicker{font:600 11px var(--mono);letter-spacing:.13em;color:var(--coral-text)}
+.ins-title{margin:7px 0 3px;font-size:27px;line-height:1.1;letter-spacing:-.04em;font-weight:650;overflow-wrap:anywhere}
+.ins-title.mono{font-family:var(--mono);font-size:17px;letter-spacing:-.02em;line-height:1.25}
+.ins-sub{margin:0;font-size:11px;color:var(--muted)}
+.ins-body{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:13px;scrollbar-width:thin;scrollbar-color:#d8d1c2 transparent}
+.ins-body::-webkit-scrollbar{width:5px}
+.ins-body::-webkit-scrollbar-thumb{background:#d8d1c2;border-radius:99px}
+.ins-progress .row{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;color:var(--muted);margin-bottom:6px}
+.ins-progress .row b{font:600 11px var(--mono);color:var(--ink)}
+.ins-progress .bar{height:6px}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.fact{background:#f7f4ed;border-radius:8px;padding:8px 9px;min-width:0}
+.fact span{display:block;font-size:11px;color:var(--muted-2);margin-bottom:3px;white-space:nowrap}
+.fact b{display:block;font:500 11px var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.callout{background:rgba(245,222,212,.36);border-left:2px solid var(--coral-bright);border-radius:0 7px 7px 0;padding:8px 10px;font-size:11px;line-height:1.65;color:#7d4a3b}
+.callout.green{background:rgba(220,235,221,.45);border-color:var(--green);color:var(--green-text)}
+.checks-head{display:flex;justify-content:space-between;align-items:baseline;font-size:11px;color:var(--muted);margin-bottom:8px}
+.checks-head b{font:600 11px var(--mono);color:var(--ink)}
+.checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.check{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--ink-2);min-width:0}
+.check .box{width:15px;height:15px;flex:none;border-radius:5px;border:1px solid #d7d1c4;background:#f7f4ed;display:grid;place-items:center;font-size:11px;line-height:1;color:transparent}
+.check.done .box{background:var(--green-soft);border-color:#c6dccb;color:var(--green-text)}
+.check .hint{margin-left:auto;font:11px var(--mono);color:var(--muted-2);white-space:nowrap;padding-left:8px}
+.check.todo{color:var(--muted)}
+.ins-actions{flex:none;padding:13px 16px 15px;border-top:1px solid var(--line-soft);display:flex;flex-direction:column;gap:7px;background:var(--card)}
+.ins-actions .btn{width:100%}
+.ins-link{border:0;background:none;color:var(--muted);font-size:11px;text-align:left;padding:3px 0;display:inline-flex;gap:4px;align-items:center;transition:color .15s ease}
+.ins-link:hover{color:var(--coral-text)}
+.inspector.swap .ins-head,.inspector.swap .ins-body{animation:swap-in .26s ease both}
+dialog.sheet{width:min(452px,calc(100vw - 40px));max-height:calc(100vh - 48px);margin:auto;padding:0;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);box-shadow:var(--shadow-lg);overflow:auto}
+dialog.sheet::backdrop{background:rgba(39,49,45,.34);backdrop-filter:blur(2px)}
+dialog.sheet[open]{animation:sheet-in .24s cubic-bezier(.22,.61,.36,1) both}
+.sheet-head{padding:19px 20px 0}
+.sheet-kicker{font:600 11px var(--mono);letter-spacing:.13em;color:var(--coral-text)}
+.sheet-title{margin:7px 0 4px;font-size:21px;letter-spacing:-.035em;font-weight:650}
+.sheet-sub{margin:0;font-size:11px;color:var(--muted);line-height:1.7}
+.sheet-body{padding:15px 20px 0;display:flex;flex-direction:column;gap:12px}
+.sheet-foot{display:flex;justify-content:flex-end;gap:8px;padding:16px 20px 18px}
+.sheet-foot .btn{min-width:92px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label{font-size:11px;font-weight:600;color:var(--ink-2)}
+.optional{font-weight:400;color:var(--muted-2);font-size:11px}
+.field .control{width:100%;height:38px;border:1px solid var(--line);border-radius:9px;background:#fffefb;padding:0 11px;font:12px var(--sans);color:var(--ink);transition:border-color .15s ease,box-shadow .15s ease}
+.field .control:focus{outline:none;border-color:var(--coral);box-shadow:0 0 0 3px rgba(194,85,58,.13)}
+.field .control::placeholder{color:#8a8274}
+.field .help{font-size:11px;color:var(--muted-2);line-height:1.6}
+.field .err{font-size:11px;color:#b4462f;display:none;line-height:1.5}
+.field.has-error .control{border-color:#c9684f}
+.field.has-error .err{display:block}
+select.control{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 15px) 16px,calc(100% - 10px) 16px;background-size:5px 5px;background-repeat:no-repeat;padding-right:30px}
+.preview-facts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.preview-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px}
+.preview-steps li{display:flex;gap:9px;font-size:11px;line-height:1.65;color:var(--ink-2)}
+.preview-steps .idx{width:17px;height:17px;flex:none;border-radius:50%;background:#f1ece1;color:var(--muted);font:600 11px var(--mono);display:grid;place-items:center;margin-top:1px}
+.preview-warning{background:rgba(245,222,212,.36);border:1px solid #efd4c7;border-radius:9px;padding:9px 11px;font-size:11px;line-height:1.65;color:#7d4a3b}
+.ack{display:flex;align-items:flex-start;gap:8px;font-size:11px;line-height:1.6;color:var(--ink-2);cursor:pointer}
+.ack[hidden]{display:none}
+.ack input{width:15px;height:15px;flex:none;margin:2px 0 0;accent-color:var(--coral)}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.record-list{display:flex;flex-direction:column;border:1px solid var(--line-soft);border-radius:9px;overflow:hidden}
+.record-row{display:flex;justify-content:space-between;gap:12px;padding:9px 11px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--line-soft)}
+.record-row:last-child{border-bottom:0}
+.record-row b{font:500 11px var(--mono);color:var(--ink);text-align:right;overflow-wrap:anywhere}
+.drawer-layer{position:fixed;inset:0;z-index:60;display:flex;justify-content:flex-end}
+.drawer-layer[hidden]{display:none}
+.drawer-scrim{position:absolute;inset:0;background:rgba(39,49,45,.3);backdrop-filter:blur(2px);animation:fade-in .2s ease both}
+.drawer{position:relative;width:min(392px,100vw);height:100%;background:var(--card);border-left:1px solid var(--line);box-shadow:-24px 0 60px rgba(39,49,45,.16);padding:20px;overflow-y:auto;animation:drawer-in .28s cubic-bezier(.22,.61,.36,1) both}
+.drawer-layer.is-closing .drawer{animation:drawer-out .16s ease both}
+.drawer-layer.is-closing .drawer-scrim{animation:fade-out .16s ease both}
+.drawer-head{display:flex;align-items:flex-start;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line-soft)}
+.drawer-kicker{font:600 11px var(--mono);letter-spacing:.13em;color:var(--coral-text)}
+.drawer-head h2{margin:6px 0 0;font-size:20px;letter-spacing:-.03em}
+.drawer-head p{margin:4px 0 0;font-size:11px;color:var(--muted);line-height:1.6}
+.drawer-close{margin-left:auto;width:30px;height:30px;flex:none;border-radius:8px;border:1px solid var(--line);background:var(--card);display:grid;place-items:center;font-size:17px;line-height:1;color:var(--muted)}
+.drawer-close:hover{color:var(--ink);border-color:#cfc7b6}
+.drawer-section{margin-top:16px}
+.drawer-label{font:600 11px var(--mono);letter-spacing:.12em;color:var(--muted-2);margin-bottom:8px}
+.git-branch{display:flex;align-items:flex-start;gap:9px;padding:10px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#fbf9f3;margin-bottom:6px;min-width:0}
+.git-branch .dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--muted);margin-top:4px}
+.git-branch .dot.green{background:var(--green)}
+.git-branch .dot.amber{background:var(--amber)}
+.git-branch .dot.coral{background:var(--coral-bright)}
+.git-branch-main{min-width:0;flex:1}
+.git-branch-name{font:600 11px var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.git-branch-msg{font-size:11px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.git-branch-head{font:11px var(--mono);color:var(--muted-2);flex:none;padding-left:6px}
+.commit-list{display:flex;flex-direction:column}
+.commit-row{display:flex;align-items:baseline;gap:8px;padding:8px 0;border-bottom:1px dashed var(--line-soft);font-size:11px;color:var(--muted);min-width:0}
+.commit-row:last-child{border-bottom:0}
+.commit-row .hash{font:11px var(--mono);color:var(--ink-2);flex:none}
+.commit-row .msg{color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.commit-row .tag{margin-left:auto;font:11px var(--mono);color:var(--muted-2);white-space:nowrap;flex:none;padding-left:6px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,10px);z-index:80;background:var(--ink);color:#fff;border-radius:999px;padding:10px 16px;font-size:11.5px;box-shadow:0 16px 40px rgba(39,49,45,.24);opacity:0;pointer-events:none;transition:opacity .2s ease,transform .2s ease;max-width:calc(100vw - 40px);text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.col-count.pop{animation:pop .35s ease}
+body.booting .top{animation:fade-down .4s ease both}
+body.booting .page-head{animation:rise .5s cubic-bezier(.22,.61,.36,1) both .03s}
+body.booting .rail{animation:rise .5s cubic-bezier(.22,.61,.36,1) both .08s}
+body.booting .col{animation:rise .55s cubic-bezier(.22,.61,.36,1) both}
+body.booting .col:nth-child(1){animation-delay:.1s}
+body.booting .col:nth-child(2){animation-delay:.14s}
+body.booting .col:nth-child(3){animation-delay:.18s}
+body.booting .col:nth-child(4){animation-delay:.22s}
+body.booting .inspector{animation:rise .55s cubic-bezier(.22,.61,.36,1) both .24s}
+@keyframes rise{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+@keyframes fade-down{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+@keyframes sheet-in{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes drawer-in{from{transform:translateX(24px);opacity:.55}to{transform:none;opacity:1}}
+@keyframes drawer-out{to{transform:translateX(24px);opacity:0}}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@keyframes fade-out{to{opacity:0}}
+@keyframes card-in{0%{box-shadow:0 0 0 3px rgba(194,85,58,.28)}100%{box-shadow:var(--shadow)}}
+@keyframes pop{50%{transform:scale(1.18)}}
+@keyframes grow{from{width:0}}
+@keyframes swap-in{from{opacity:.35;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media (max-width:1240px){
+  .top-meta .item:nth-child(3){display:none}
+  .workspace{grid-template-columns:minmax(0,1fr) 312px}
+}
+@media (max-width:1080px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100vh}
+  .page{height:auto}
+  .workspace{flex:none;grid-template-columns:1fr}
+  .board{grid-template-columns:repeat(2,minmax(0,1fr));min-height:auto}
+  .col{min-height:260px;max-height:520px}
+  .inspector{min-height:420px}
+  .lede{display:none}
+  .rail{overflow-x:auto}
+}
+@media (max-width:720px){
+  .top{padding:0 16px;gap:10px}
+  .top-meta{display:none}
+  .page{padding:16px}
+  .board{grid-template-columns:1fr}
+  .col{max-height:none}
+  .rail-step{padding:0 8px}
+  .rail-step .count{display:none}
+  .rail-summary{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*:before,*:after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body class="booting">
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <span class="logo">S</span>
+      <div>
+        <div class="brand-name">Starfall</div>
+        <div class="brand-sub">Godot 项目 · 版本管理</div>
+      </div>
+    </div>
+    <div class="top-meta">
+      <span class="item">当前版本 <b id="meta-current">v0.4.0</b></span>
+      <span class="item">下一版本 <b id="meta-next">v0.5.0</b></span>
+      <span class="item">更新于 <span id="meta-updated">2 分钟前</span></span>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost" id="btn-advanced" type="button">高级 Git 详情</button>
+      <button class="btn primary" id="btn-create-version" type="button">＋ 创建版本</button>
+    </div>
+  </header>
+  <main class="page">
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">STARFALL · 版本管理</div>
+        <h1>发布工作流</h1>
+      </div>
+      <p class="lede">版本从计划走到发布，分支从自己的提交出发。<br>冻结只锁定截止提交，不依赖全局基线。</p>
+    </div>
+    <div class="rail" aria-label="发布流程概览">
+      <div class="rail-step" data-stage="planned"><span class="n">1</span><b>计划</b><span class="count" id="rail-planned-count">1 个版本</span></div>
+      <span class="rail-sep"></span>
+      <div class="rail-step" data-stage="dev"><span class="n">2</span><b>开发</b><span class="count" id="rail-dev-count">2 个分支</span></div>
+      <span class="rail-sep"></span>
+      <div class="rail-step" data-stage="frozen"><span class="n">3</span><b>冻结</b><span class="count" id="rail-frozen-count">1 个版本</span></div>
+      <span class="rail-sep"></span>
+      <div class="rail-step" data-stage="released"><span class="n">4</span><b>已发布</b><span class="count" id="rail-released-count">1 个版本</span></div>
+      <div class="rail-summary" id="rail-summary"><b>v0.4.0</b><span>已冻结</span><span class="mini"><i style="width:83%"></i></span><span>检查 5/6</span></div>
+    </div>
+    <div class="workspace">
+      <section class="board" id="board" aria-label="版本发布工作流">
+        <section class="col" data-stage="planned" aria-labelledby="col-planned-title">
+          <div class="col-head"><span class="col-dot"></span><b id="col-planned-title">计划</b><span class="col-count" id="count-planned">1</span></div>
+          <p class="col-sub">排期与范围，不绑定提交</p>
+          <div class="col-body" id="col-planned"></div>
+          <button class="col-add" id="btn-create-version-col" type="button">＋ 创建版本</button>
+        </section>
+        <section class="col" data-stage="dev" aria-labelledby="col-dev-title">
+          <div class="col-head"><span class="col-dot"></span><b id="col-dev-title">开发</b><span class="col-count" id="count-dev">2</span></div>
+          <p class="col-sub">分支各自从起点提交推进</p>
+          <div class="col-body" id="col-dev"></div>
+          <button class="col-add" id="btn-create-branch" type="button">＋ 创建分支</button>
+        </section>
+        <section class="col" data-stage="frozen" aria-labelledby="col-frozen-title">
+          <div class="col-head"><span class="col-dot"></span><b id="col-frozen-title">冻结</b><span class="col-count" id="count-frozen">1</span></div>
+          <p class="col-sub">锁定截止提交，等待发布</p>
+          <div class="col-body" id="col-frozen"></div>
+        </section>
+        <section class="col" data-stage="released" aria-labelledby="col-released-title">
+          <div class="col-head"><span class="col-dot"></span><b id="col-released-title">已发布</b><span class="col-count" id="count-released">1</span></div>
+          <p class="col-sub">tag、发布说明与下载包</p>
+          <div class="col-body" id="col-released"></div>
+        </section>
+      </section>
+      <aside class="inspector" id="inspector" aria-live="polite"></aside>
+    </div>
+  </main>
+</div>
+<dialog class="sheet" id="dialog-version" aria-labelledby="version-title">
+  <form id="form-version" novalidate>
+    <div class="sheet-head">
+      <div class="sheet-kicker">计划版本</div>
+      <h2 class="sheet-title" id="version-title">创建版本</h2>
+      <p class="sheet-sub">版本先进入计划列；冻结时再绑定截止提交。</p>
+    </div>
+    <div class="sheet-body">
+      <div class="field" data-field="number">
+        <label for="version-number">版本号</label>
+        <input class="control" id="version-number" name="number" type="text" placeholder="v0.6.0" autocomplete="off" spellcheck="false">
+        <span class="err"></span>
+      </div>
+      <div class="field" data-field="targetDate">
+        <label for="version-date">目标日期</label>
+        <input class="control" id="version-date" name="targetDate" type="date">
+        <span class="err"></span>
+      </div>
+      <div class="field" data-field="scope">
+        <label for="version-scope">范围说明 <span class="optional">可选</span></label>
+        <input class="control" id="version-scope" name="scope" type="text" placeholder="例如：Boss 房间与存档重构" maxlength="40">
+        <span class="err"></span>
+      </div>
+    </div>
+    <div class="sheet-foot">
+      <button class="btn" type="button" data-close-dialog>取消</button>
+      <button class="btn primary" id="version-submit" type="submit">加入计划</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="sheet" id="dialog-branch" aria-labelledby="branch-title">
+  <form id="form-branch" novalidate>
+    <div class="sheet-head">
+      <div class="sheet-kicker">开发分支</div>
+      <h2 class="sheet-title" id="branch-title">创建分支</h2>
+      <p class="sheet-sub">每条分支记录自己的起点提交，不使用全局基线。</p>
+    </div>
+    <div class="sheet-body">
+      <div class="field" data-field="name">
+        <label for="branch-name">分支名称</label>
+        <input class="control" id="branch-name" name="name" type="text" placeholder="feature-weather" autocomplete="off" spellcheck="false">
+        <span class="err"></span>
+      </div>
+      <div class="field" data-field="from">
+        <label for="branch-commit">来源提交</label>
+        <select class="control" id="branch-commit" name="from"></select>
+        <span class="help">从最近的提交中选择，分支会记录自己的起点。</span>
+        <span class="err"></span>
+      </div>
+      <div class="field" data-field="target">
+        <label for="branch-target">目标版本</label>
+        <select class="control" id="branch-target" name="target"></select>
+        <span class="err"></span>
+      </div>
+    </div>
+    <div class="sheet-foot">
+      <button class="btn" type="button" data-close-dialog>取消</button>
+      <button class="btn primary" id="branch-submit" type="submit">创建分支</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="sheet" id="dialog-preview" aria-labelledby="preview-title">
+  <div class="sheet-head">
+    <div class="sheet-kicker" id="preview-kicker">操作预览</div>
+    <h2 class="sheet-title" id="preview-title">确认操作</h2>
+    <p class="sheet-sub" id="preview-sub"></p>
+  </div>
+  <div class="sheet-body">
+    <div class="preview-facts" id="preview-facts"></div>
+    <ul class="preview-steps" id="preview-steps"></ul>
+    <div class="preview-warning" id="preview-warning"></div>
+    <label class="ack" id="preview-ack-wrap" hidden>
+      <input type="checkbox" id="preview-ack">
+      <span id="preview-ack-label">我已确认将未合并分支排除在本次发布之外</span>
+    </label>
+  </div>
+  <div class="sheet-foot">
+    <button class="btn" type="button" data-close-dialog>取消</button>
+    <button class="btn primary" id="preview-confirm" type="button">确认</button>
+  </div>
+</dialog>
+<dialog class="sheet" id="dialog-record" aria-labelledby="record-title">
+  <div class="sheet-head">
+    <div class="sheet-kicker">已发布版本</div>
+    <h2 class="sheet-title" id="record-title">发布记录</h2>
+    <p class="sheet-sub" id="record-sub"></p>
+  </div>
+  <div class="sheet-body" id="record-body"></div>
+  <div class="sheet-foot">
+    <button class="btn" type="button" data-close-dialog>关闭</button>
+  </div>
+</dialog>
+<div class="drawer-layer" id="drawer-layer" hidden>
+  <div class="drawer-scrim" data-close-drawer></div>
+  <aside class="drawer" id="git-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <header class="drawer-head">
+      <div>
+        <div class="drawer-kicker">高级 Git 详情</div>
+        <h2 id="drawer-title">分支与提交</h2>
+        <p>版本状态背后的原始引用。日常操作不需要看这里。</p>
+      </div>
+      <button class="drawer-close" id="drawer-close" type="button" data-close-drawer aria-label="关闭高级 Git 详情">×</button>
+    </header>
+    <div id="drawer-body"></div>
+  </aside>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script id="version-model">
+// Pure state transitions. This block never touches the DOM, so the UI and the
+// regression test can share exactly the same model.
+var VersionModel = (function () {
+  'use strict';
+
+  var COMMITS = [
+    { hash: '7f2a1c', message: '发布 v0.3.0', branch: 'main', at: '2026-10-20' },
+    { hash: 'c91d2a', message: '冻结 v0.4.0', branch: 'release/0.4', at: '2026-11-28' },
+    { hash: 'a13f90', message: '修复存档损坏', branch: 'develop', at: '2026-11-29' },
+    { hash: '8e41b7', message: '背包排序与存档校验', branch: 'develop', at: '2026-12-01' },
+    { hash: 'd2c07e', message: 'Boss 房间战斗流程', branch: 'feature-boss-room', at: '2026-12-01' }
+  ];
+  var COMMIT_BY_HASH = {};
+  COMMITS.forEach(function (commit) { COMMIT_BY_HASH[commit.hash] = commit; });
+
+  var RELEASE_CHECKS = [
+    { key: 'version', label: '版本号已更新', hint: 'project.godot' },
+    { key: 'changelog', label: 'CHANGELOG 已生成', hint: '' },
+    { key: 'ci', label: 'CI / 测试通过', hint: 'verify' },
+    { key: 'export', label: 'Windows 导出', hint: 'zip' },
+    { key: 'notes', label: 'Release notes', hint: 'draft' },
+    { key: 'tag', label: '创建 tag', hint: '待执行' }
+  ];
+
+  function checksFor(number, doneKeys) {
+    return RELEASE_CHECKS.map(function (check) {
+      var done = doneKeys.indexOf(check.key) !== -1;
+      var hint = check.hint;
+      if (check.key === 'tag') hint = done ? number : '待执行';
+      if (check.key === 'changelog') hint = number.replace(/^v/, '');
+      return {
+        key: check.key,
+        label: check.key === 'tag' ? '创建 tag ' + number : check.label,
+        hint: hint,
+        done: done
+      };
+    });
+  }
+
+  function createInitialState() {
+    return {
+      versions: [
+        {
+          id: 'v0.5.0', number: 'v0.5.0', status: 'planned',
+          scope: 'Boss 房间与存档重构', targetDate: '2027-01-15', cards: 8,
+          cutoff: null, tag: null, releasedAt: null, checks: []
+        },
+        {
+          id: 'v0.4.0', number: 'v0.4.0', status: 'frozen',
+          scope: '存档修复与背包整理', targetDate: '2026-12-05', cards: 12,
+          cutoff: 'c91d2a', tag: null, releasedAt: null,
+          checks: checksFor('v0.4.0', ['version', 'changelog', 'ci', 'export', 'notes'])
+        },
+        {
+          id: 'v0.3.0', number: 'v0.3.0', status: 'released',
+          scope: '地图重做', targetDate: '2026-10-20', cards: 10,
+          cutoff: '7f2a1c', tag: 'v0.3.0', releasedAt: '2026-10-20',
+          checks: checksFor('v0.3.0', ['version', 'changelog', 'ci', 'export', 'notes', 'tag'])
+        }
+      ],
+      branches: [
+        {
+          id: 'fix-save-corruption', name: 'fix-save-corruption', status: 'active',
+          target: 'v0.4.0', from: 'a13f90', commits: 3, updated: '2 天前',
+          mergedInto: null, mergedAt: null
+        },
+        {
+          id: 'feature-boss-room', name: 'feature-boss-room', status: 'active',
+          target: 'v0.5.0', from: 'c91d2a', commits: 7, updated: '6 小时前',
+          mergedInto: null, mergedAt: null
+        },
+        {
+          id: 'feature-inventory', name: 'feature-inventory', status: 'merged',
+          target: 'v0.4.0', from: '7f2a1c', commits: 4, updated: '2026-11-28',
+          mergedInto: 'v0.4.0', mergedAt: '2026-11-28'
+        }
+      ],
+      selected: { type: 'version', id: 'v0.4.0' },
+      updatedAt: '2 分钟前'
+    };
+  }
+
+  function versionById(state, id) {
+    for (var i = 0; i < state.versions.length; i++) {
+      if (state.versions[i].id === id || state.versions[i].number === id) return state.versions[i];
+    }
+    return null;
+  }
+
+  function branchById(state, id) {
+    for (var i = 0; i < state.branches.length; i++) {
+      if (state.branches[i].id === id || state.branches[i].name === id) return state.branches[i];
+    }
+    return null;
+  }
+
+  function versionsByStatus(state, status) {
+    return state.versions.filter(function (version) { return version.status === status; });
+  }
+
+  function activeBranches(state) {
+    return state.branches.filter(function (branch) { return branch.status === 'active'; });
+  }
+
+  function branchesForVersion(state, version) {
+    return state.branches.filter(function (branch) {
+      return branch.target === version.number || branch.mergedInto === version.number;
+    });
+  }
+
+  function versionBranchSummary(state, version) {
+    var branches = branchesForVersion(state, version);
+    var merged = branches.filter(function (branch) { return branch.status === 'merged'; }).length;
+    return { total: branches.length, merged: merged, active: branches.length - merged };
+  }
+
+  function mergedBranchesFor(state, version) {
+    return state.branches.filter(function (branch) {
+      return branch.status === 'merged' && (branch.mergedInto === version.number || branch.target === version.number);
+    });
+  }
+
+  function progressOf(checks) {
+    var total = checks.length;
+    var done = checks.filter(function (check) { return check.done; }).length;
+    return { done: done, total: total, pct: total === 0 ? 0 : Math.round(done / total * 100) };
+  }
+
+  function releaseProgress(version) {
+    return progressOf(version.checks);
+  }
+
+  function planningChecks(state, version) {
+    var scopeDone = Boolean(version.scope && version.scope !== '待补充范围');
+    return [
+      { label: '版本号已确定', hint: version.number, done: true },
+      { label: '目标日期已设置', hint: version.targetDate, done: true },
+      { label: '范围已确认', hint: scopeDone ? '已填写' : '待补充', done: scopeDone },
+      { label: '截止提交', hint: '待冻结', done: false }
+    ];
+  }
+
+  function planningProgress(state, version) {
+    return progressOf(planningChecks(state, version));
+  }
+
+  function branchChecks(state, branch) {
+    var target = versionById(state, branch.target);
+    if (branch.status === 'merged') {
+      return [
+        { label: '分支已合并', hint: branch.mergedInto || branch.target, done: true },
+        { label: 'CI / 测试通过', hint: 'verify', done: true },
+        { label: '无合并冲突', hint: 'clean', done: true },
+        { label: '目标版本', hint: branch.mergedInto || branch.target, done: true }
+      ];
+    }
+    var targetState = target ? target.status : 'missing';
+    var targetHint = targetState === 'frozen' ? '可合并' : targetState === 'released' ? '已发布，不能合并' : targetState === 'planned' ? '待冻结' : '缺失';
+    return [
+      { label: '分支可合并', hint: branch.commits + ' 个提交', done: true },
+      { label: 'CI / 测试通过', hint: 'verify', done: true },
+      { label: '无合并冲突', hint: 'clean', done: true },
+      { label: '目标版本状态', hint: targetHint, done: targetState === 'frozen' }
+    ];
+  }
+
+  function branchProgress(state, branch) {
+    return progressOf(branchChecks(state, branch));
+  }
+
+  function isValidDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    var parts = value.split('-').map(Number);
+    var date = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    return date.getUTCFullYear() === parts[0] && date.getUTCMonth() === parts[1] - 1 && date.getUTCDate() === parts[2];
+  }
+
+  function validateVersionInput(input, state) {
+    input = input || {};
+    var errors = {};
+    var number = String(input.number || '').trim();
+    var targetDate = String(input.targetDate || '').trim();
+    var scope = String(input.scope || '').trim();
+    if (!/^v\d+\.\d+\.\d+$/.test(number)) {
+      errors.number = '版本号格式如 v0.6.0';
+    } else {
+      for (var i = 0; i < state.versions.length; i++) {
+        if (state.versions[i].number.toLowerCase() === number.toLowerCase()) {
+          errors.number = '这个版本号已经存在';
+          break;
+        }
+      }
+    }
+    if (!isValidDate(targetDate)) errors.targetDate = '选择一个有效的目标日期';
+    if (scope.length > 40) errors.scope = '范围说明最多 40 个字';
+    return {
+      ok: Object.keys(errors).length === 0,
+      errors: errors,
+      value: { number: number, targetDate: targetDate, scope: scope || '待补充范围' }
+    };
+  }
+
+  function createVersion(state, input) {
+    var check = validateVersionInput(input, state);
+    if (!check.ok) return { ok: false, errors: check.errors };
+    var version = {
+      id: check.value.number, number: check.value.number, status: 'planned',
+      scope: check.value.scope, targetDate: check.value.targetDate, cards: 0,
+      cutoff: null, tag: null, releasedAt: null, checks: []
+    };
+    state.versions.unshift(version);
+    state.selected = { type: 'version', id: version.id };
+    state.updatedAt = '刚刚';
+    return { ok: true, version: version };
+  }
+
+  function validateBranchInput(input, state) {
+    input = input || {};
+    var errors = {};
+    var name = String(input.name || '').trim();
+    var from = String(input.from || '').trim().toLowerCase();
+    var target = String(input.target || '').trim();
+    if (!/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(name)) {
+      errors.name = '使用小写字母、数字和连字符，3–40 个字符';
+    } else {
+      for (var i = 0; i < state.branches.length; i++) {
+        if (state.branches[i].name.toLowerCase() === name.toLowerCase()) {
+          errors.name = '这个分支名已经存在';
+          break;
+        }
+      }
+    }
+    if (!COMMIT_BY_HASH[from]) errors.from = '选择一个来源提交';
+    var version = versionById(state, target);
+    if (!version) errors.target = '选择一个目标版本';
+    else if (version.status === 'released') errors.target = '已发布的版本不能作为目标';
+    return { ok: Object.keys(errors).length === 0, errors: errors, value: { name: name, from: from, target: target } };
+  }
+
+  function createBranch(state, input) {
+    var check = validateBranchInput(input, state);
+    if (!check.ok) return { ok: false, errors: check.errors };
+    var branch = {
+      id: check.value.name, name: check.value.name, status: 'active',
+      target: check.value.target, from: check.value.from, commits: 0,
+      updated: '刚刚', mergedInto: null, mergedAt: null
+    };
+    state.branches.unshift(branch);
+    state.selected = { type: 'branch', id: branch.id };
+    state.updatedAt = '刚刚';
+    return { ok: true, branch: branch };
+  }
+
+  function buildFreezePreview(state, id) {
+    var version = versionById(state, id);
+    if (!version) return { ok: false, error: '版本不存在' };
+    if (version.status !== 'planned') return { ok: false, error: '只有计划中的版本可以冻结' };
+    var cutoff = COMMIT_BY_HASH['8e41b7'];
+    var info = versionBranchSummary(state, version);
+    return {
+      ok: true,
+      action: { type: 'freeze', id: version.id, cutoff: cutoff.hash },
+      kicker: '冻结版本',
+      title: '冻结 ' + version.number,
+      sub: '把 ' + version.number + ' 的范围固定在截止提交上，之后的提交不再自动计入。',
+      facts: [
+        { label: '截止提交', value: cutoff.hash },
+        { label: '来源分支', value: cutoff.branch },
+        { label: '范围', value: version.cards + ' 张卡' },
+        { label: '关联分支', value: info.total + ' 个' }
+      ],
+      steps: [
+        '绑定截止提交 ' + cutoff.hash + '（' + cutoff.message + '）',
+        '之后的提交不再自动计入这个版本；需要补入的内容先建分支，合并后再发布',
+        '启动发布检查：版本号、CHANGELOG、CI、Windows 导出、Release notes',
+        '版本进入冻结列，可以随时发布'
+      ],
+      warning: info.active > 0
+        ? info.active + ' 个关联分支还没合并，冻结后仍可在发布前合并。'
+        : '冻结只锁定范围，不创建 tag，也不生成发布包。',
+      confirmLabel: '确认冻结 ' + version.number
+    };
+  }
+
+  function freezeVersion(state, id, cutoff) {
+    var preview = buildFreezePreview(state, id);
+    if (!preview.ok) return preview;
+    var version = versionById(state, id);
+    var hash = String(cutoff || preview.action.cutoff).toLowerCase();
+    if (!COMMIT_BY_HASH[hash]) return { ok: false, error: '截止提交不存在' };
+    version.status = 'frozen';
+    version.cutoff = hash;
+    version.checks = RELEASE_CHECKS.map(function (check) {
+      return {
+        key: check.key,
+        label: check.key === 'tag' ? '创建 tag ' + version.number : check.label,
+        hint: check.key === 'tag' ? '待创建' : check.key === 'changelog' ? version.number.replace(/^v/, '') : check.hint,
+        done: false
+      };
+    });
+    state.selected = { type: 'version', id: version.id };
+    state.updatedAt = '刚刚';
+    return { ok: true, version: version };
+  }
+
+  function buildReleasePreview(state, id) {
+    var version = versionById(state, id);
+    if (!version) return { ok: false, error: '版本不存在' };
+    if (version.status !== 'frozen') return { ok: false, error: '只有冻结中的版本可以发布' };
+    var progress = releaseProgress(version);
+    var info = versionBranchSummary(state, version);
+    var unmerged = state.branches.filter(function (branch) {
+      return branch.status === 'active' && branch.target === version.number;
+    });
+    var unmergedNames = unmerged.map(function (branch) { return branch.name; }).join('、');
+    var excludedCommits = unmerged.reduce(function (total, branch) { return total + branch.commits; }, 0);
+    var requiresAcknowledgement = unmerged.length > 0;
+    var warning = requiresAcknowledgement
+      ? unmergedNames + ' 仍为开发中；发布后' + (unmerged.length === 1 ? '它的 ' + excludedCommits + ' 个提交' : '这些分支的提交') + '不会进入 ' + version.number + '，需要改到新版本。'
+      : '发布后不能修改这个版本的截止提交。';
+    var steps = [
+      '创建 tag ' + version.number + '，指向截止提交 ' + version.cutoff,
+      '生成 GitHub Release、发布说明与 Windows 下载包',
+      '把 ' + version.number + ' 归档到已发布列',
+      '发布后不再接受新的合并，后续改动请创建新版本'
+    ];
+    if (requiresAcknowledgement) {
+      steps.push(unmergedNames + ' 不进入本次发布；发布后需要' + (unmerged.length === 1 ? '把它' : '把它们') + '改到新版本');
+    }
+    return {
+      ok: true,
+      action: { type: 'release', id: version.id },
+      kicker: '发布版本',
+      title: '发布 ' + version.number,
+      sub: '确认发布内容后，' + version.number + ' 会生成 tag、发布说明和下载包。',
+      facts: [
+        { label: '截止提交', value: version.cutoff },
+        { label: '发布检查', value: progress.done + ' / ' + progress.total },
+        { label: '范围', value: version.cards + ' 张卡' },
+        { label: '分支', value: info.total + ' 个 · ' + info.merged + ' 已合并' },
+        { label: '未合并', value: unmergedNames || '无' },
+        { label: '目标日期', value: version.targetDate }
+      ],
+      steps: steps,
+      warning: warning,
+      unmerged: unmerged.map(function (branch) { return { name: branch.name, commits: branch.commits }; }),
+      requiresAcknowledgement: requiresAcknowledgement,
+      acknowledgementLabel: requiresAcknowledgement ? '我已确认将 ' + unmergedNames + ' 排除在本次发布之外' : '',
+      confirmLabel: '确认发布 ' + version.number
+    };
+  }
+
+  function releaseVersion(state, id, date, options) {
+    var preview = buildReleasePreview(state, id);
+    if (!preview.ok) return preview;
+    if (preview.requiresAcknowledgement && !(options && options.acknowledgeUnmerged === true)) {
+      return { ok: false, error: '有未合并分支，需要确认排除后再发布', needsAcknowledgement: true };
+    }
+    var version = versionById(state, id);
+    version.status = 'released';
+    version.tag = version.number;
+    version.releasedAt = date || '今天';
+    version.checks = version.checks.map(function (check) {
+      return {
+        key: check.key,
+        label: check.label,
+        hint: check.key === 'tag' ? version.number : check.hint,
+        done: true
+      };
+    });
+    state.selected = { type: 'version', id: version.id };
+    state.updatedAt = '刚刚';
+    return { ok: true, version: version };
+  }
+
+  function buildMergePreview(state, id) {
+    var branch = branchById(state, id);
+    if (!branch) return { ok: false, error: '分支不存在' };
+    if (branch.status !== 'active') return { ok: false, error: '这个分支已经合并' };
+    var target = versionById(state, branch.target);
+    if (!target) return { ok: false, error: '目标版本不存在' };
+    if (target.status === 'released') return { ok: false, error: '目标版本已发布，不能合并；请为新版本创建分支' };
+    if (target.status !== 'frozen') return { ok: false, error: '目标版本冻结后才能合并' };
+    return {
+      ok: true,
+      action: { type: 'merge', id: branch.id },
+      kicker: '合并分支',
+      title: '合并 ' + branch.name,
+      sub: '把 ' + branch.name + ' 的改动纳入 ' + target.number + ' 的发布范围。',
+      facts: [
+        { label: '目标版本', value: target.number },
+        { label: '截止提交', value: target.cutoff },
+        { label: '提交数', value: branch.commits + ' 个' },
+        { label: '目标状态', value: '已冻结' }
+      ],
+      steps: [
+        '把 ' + branch.name + ' 的 ' + branch.commits + ' 个提交纳入 ' + target.number + ' 的发布范围',
+        '合并后分支关闭，不再接受新提交',
+        '重新运行 ' + target.number + ' 的发布检查',
+        '发布前仍可继续合并其他分支'
+      ],
+      warning: '合并不会移动截止提交 ' + target.cutoff + '；发布包会包含这次合并的内容。',
+      confirmLabel: '确认合并到 ' + target.number
+    };
+  }
+
+  function mergeBranch(state, id) {
+    var preview = buildMergePreview(state, id);
+    if (!preview.ok) return preview;
+    var branch = branchById(state, id);
+    branch.status = 'merged';
+    branch.mergedInto = branch.target;
+    branch.updated = '刚刚';
+    branch.mergedAt = '刚刚';
+    state.selected = { type: 'branch', id: branch.id };
+    state.updatedAt = '刚刚';
+    return { ok: true, branch: branch };
+  }
+
+  function getGitGraph(state) {
+    var releaseVersion = null;
+    for (var i = 0; i < state.versions.length; i++) {
+      if (state.versions[i].status !== 'planned' && state.versions[i].cutoff) {
+        releaseVersion = state.versions[i];
+        break;
+      }
+    }
+    var releaseName = releaseVersion ? 'release/' + releaseVersion.number.replace(/^v/, '').split('.').slice(0, 2).join('.') : 'release/0.4';
+    var releaseHead = releaseVersion ? releaseVersion.cutoff : 'c91d2a';
+    var releaseCommit = COMMIT_BY_HASH[releaseHead] || COMMIT_BY_HASH['c91d2a'];
+    return {
+      branches: [
+        { name: 'main', head: '7f2a1c', message: '发布 v0.3.0', tone: 'green' },
+        { name: 'develop', head: '8e41b7', message: '背包排序与存档校验', tone: 'amber' },
+        { name: releaseName, head: releaseHead, message: releaseCommit ? releaseCommit.message : '冻结版本', tone: 'coral' }
+      ],
+      commits: COMMITS.slice().reverse().map(function (commit) {
+        return { hash: commit.hash, message: commit.message, branch: commit.branch, at: commit.at };
+      })
+    };
+  }
+
+  function select(state, type, id) {
+    if (type === 'version' && !versionById(state, id)) return { ok: false, error: '版本不存在' };
+    if (type === 'branch' && !branchById(state, id)) return { ok: false, error: '分支不存在' };
+    state.selected = { type: type, id: id };
+    return { ok: true, selected: state.selected };
+  }
+
+  function summary(state) {
+    var planned = versionsByStatus(state, 'planned').slice().sort(function (a, b) {
+      if (a.targetDate < b.targetDate) return -1;
+      if (a.targetDate > b.targetDate) return 1;
+      return 0;
+    });
+    var frozen = versionsByStatus(state, 'frozen');
+    var released = versionsByStatus(state, 'released');
+    var active = activeBranches(state);
+    var current = frozen[0] || released[0] || planned[0] || null;
+    return {
+      counts: { planned: planned.length, dev: active.length, frozen: frozen.length, released: released.length },
+      current: current,
+      next: planned[0] || null,
+      activeStage: current ? current.status : 'planned',
+      updatedAt: state.updatedAt
+    };
+  }
+
+  return {
+    COMMITS: COMMITS,
+    RELEASE_CHECKS: RELEASE_CHECKS,
+    createInitialState: createInitialState,
+    versionById: versionById,
+    branchById: branchById,
+    versionsByStatus: versionsByStatus,
+    activeBranches: activeBranches,
+    branchesForVersion: branchesForVersion,
+    versionBranchSummary: versionBranchSummary,
+    mergedBranchesFor: mergedBranchesFor,
+    progressOf: progressOf,
+    releaseProgress: releaseProgress,
+    planningChecks: planningChecks,
+    planningProgress: planningProgress,
+    branchChecks: branchChecks,
+    branchProgress: branchProgress,
+    validateVersionInput: validateVersionInput,
+    createVersion: createVersion,
+    validateBranchInput: validateBranchInput,
+    createBranch: createBranch,
+    buildFreezePreview: buildFreezePreview,
+    freezeVersion: freezeVersion,
+    buildReleasePreview: buildReleasePreview,
+    releaseVersion: releaseVersion,
+    buildMergePreview: buildMergePreview,
+    mergeBranch: mergeBranch,
+    getGitGraph: getGitGraph,
+    select: select,
+    summary: summary
+  };
+})();
+if (typeof window !== 'undefined') { window.VersionModel = VersionModel; }
+</script>
+<script id="version-ui">
+(function () {
+  'use strict';
+
+  var VM = window.VersionModel;
+  var state = VM.createInitialState();
+  var flashId = null;
+  var pendingPreview = null;
+  var toastTimer = null;
+  var drawerTimer = null;
+  var drawerReturnFocus = null;
+
+  var STATUS_TEXT = { planned: '计划中', frozen: '已冻结', released: '已发布' };
+  var STATUS_TAG = { planned: '计划', frozen: '冻结', released: '发布' };
+
+  function $(selector, root) { return (root || document).querySelector(selector); }
+  function $all(selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); }
+  function esc(value) {
+    return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, function (character) {
+      if (character === '&') return '&amp;';
+      if (character === '<') return '&lt;';
+      if (character === '>') return '&gt;';
+      if (character === '"') return '&quot;';
+      return '&#39;';
+    });
+  }
+
+  function toISODate(date) {
+    var month = String(date.getMonth() + 1).padStart(2, '0');
+    var day = String(date.getDate()).padStart(2, '0');
+    return date.getFullYear() + '-' + month + '-' + day;
+  }
+  function todayISO() { return toISODate(new Date()); }
+  function defaultTargetDate() {
+    var date = new Date();
+    date.setDate(date.getDate() + 60);
+    return toISODate(date);
+  }
+
+  var board = $('#board');
+  var inspector = $('#inspector');
+  var versionDialog = $('#dialog-version');
+  var versionForm = $('#form-version');
+  var branchDialog = $('#dialog-branch');
+  var branchForm = $('#form-branch');
+  var previewDialog = $('#dialog-preview');
+  var recordDialog = $('#dialog-record');
+  var drawerLayer = $('#drawer-layer');
+
+  function setCount(id, value) {
+    var element = document.getElementById(id);
+    if (!element) return;
+    if (element.textContent !== String(value)) {
+      element.textContent = value;
+      element.classList.remove('pop');
+      void element.offsetWidth;
+      element.classList.add('pop');
+    }
+  }
+
+  function setRailCount(id, value, unit) {
+    var element = document.getElementById(id);
+    if (!element) return;
+    var text = value + ' 个' + unit;
+    if (element.textContent !== text) {
+      element.textContent = text;
+      element.classList.remove('pop');
+      void element.offsetWidth;
+      element.classList.add('pop');
+    }
+  }
+
+  function factHtml(fact) {
+    return '<div class="fact"><span>' + esc(fact.label) + '</span><b>' + esc(fact.value) + '</b></div>';
+  }
+  function factsHtml(facts) {
+    return '<div class="facts">' + facts.map(factHtml).join('') + '</div>';
+  }
+  function checkHtml(check) {
+    return '<li class="check ' + (check.done ? 'done' : 'todo') + '"><span class="box">✓</span><span>' + esc(check.label) + '</span><span class="hint">' + esc(check.hint) + '</span></li>';
+  }
+  function checksHtml(checks) {
+    return '<ul class="checks">' + checks.map(checkHtml).join('') + '</ul>';
+  }
+  function progressHtml(label, progress, green) {
+    return '<div class="ins-progress"><div class="row"><span>' + esc(label) + '</span></div><div class="bar' + (green ? ' green' : '') + '"><i style="width:' + progress.pct + '%"></i></div></div>';
+  }
+  function emptyState(title, text) {
+    return '<div class="empty"><b>' + esc(title) + '</b>' + esc(text) + '</div>';
+  }
+
+  function versionCard(version) {
+    var selected = state.selected.type === 'version' && state.selected.id === version.id;
+    var info = VM.versionBranchSummary(state, version);
+    var progress = version.status === 'planned' ? VM.planningProgress(state, version) : VM.releaseProgress(version);
+    var merged = VM.mergedBranchesFor(state, version);
+    var meta = '';
+    if (version.status === 'planned') meta = '目标 ' + version.targetDate;
+    else if (version.status === 'frozen') meta = '截止 ' + version.cutoff + ' · 等待发布';
+    else meta = '发布于 ' + version.releasedAt;
+    var extra = '';
+    if (version.status === 'frozen') {
+      extra += '<div class="card-progress"><div class="row"><span>发布检查</span><b>' + progress.done + ' / ' + progress.total + '</b></div><div class="bar"><i style="width:' + progress.pct + '%"></i></div></div>';
+      if (merged.length) {
+        extra += '<div class="merged">' + merged.map(function (branch) {
+          var branchSelected = state.selected.type === 'branch' && state.selected.id === branch.id;
+          return '<span class="merged-branch' + (branchSelected ? ' is-selected' : '') + '" data-select="branch:' + esc(branch.id) + '"><span class="dot"></span><span class="merged-name">' + esc(branch.name) + '</span><span class="merged-state">已合并</span></span>';
+        }).join('') + '</div>';
+      }
+    } else if (version.status === 'released') {
+      extra += '<div class="release-line"><span class="dot"></span>tag ' + esc(version.tag) + ' · GitHub Release</div>';
+      extra += '<div class="release-hash">' + esc(version.cutoff) + ' · ' + version.cards + ' 张卡</div>';
+    }
+    var stats = version.status === 'released'
+      ? '<span><b>' + progress.done + '/' + progress.total + '</b> 发布检查</span><span><b>' + version.cards + '</b> 张卡</span>'
+      : '<span><b>' + version.cards + '</b> 张卡</span><span><b>' + info.total + '</b> 个分支</span>';
+    var action;
+    if (version.status === 'planned') action = { name: 'freeze', label: '冻结 ' + version.number };
+    else if (version.status === 'frozen') action = { name: 'release', label: '发布 ' + version.number };
+    else action = { name: 'record', label: '查看发布记录' };
+    var flash = flashId === version.id ? ' is-flash' : '';
+    return '<article class="card' + (selected ? ' is-selected' : '') + flash + '" data-kind="version" data-id="' + esc(version.id) + '">'
+      + '<div class="card-main" data-select="version:' + esc(version.id) + '" tabindex="0" role="button" aria-pressed="' + (selected ? 'true' : 'false') + '" aria-label="版本 ' + esc(version.number) + '，' + STATUS_TEXT[version.status] + '">'
+      + '<div class="card-top"><span class="vtag">' + esc(version.number) + '</span><span class="state-tag ' + version.status + '">' + STATUS_TAG[version.status] + '</span></div>'
+      + '<p class="card-scope">' + esc(version.scope) + '</p>'
+      + '<p class="card-meta">' + esc(meta) + '</p>'
+      + '<div class="card-stats">' + stats + '</div>'
+      + extra
+      + '</div>'
+      + '<button class="card-action" type="button" data-action="' + action.name + '" data-id="' + esc(version.id) + '">' + esc(action.label) + '<span class="arrow">→</span></button>'
+      + '</article>';
+  }
+
+  function branchCard(branch) {
+    var selected = state.selected.type === 'branch' && state.selected.id === branch.id;
+    var target = VM.versionById(state, branch.target);
+    var targetReleased = Boolean(target && target.status === 'released');
+    var flash = flashId === branch.id ? ' is-flash' : '';
+    return '<article class="branch-card' + (selected ? ' is-selected' : '') + flash + '" data-kind="branch" data-id="' + esc(branch.id) + '">'
+      + '<div class="branch-main" data-select="branch:' + esc(branch.id) + '" tabindex="0" role="button" aria-pressed="' + (selected ? 'true' : 'false') + '" aria-label="分支 ' + esc(branch.name) + '，' + (branch.status === 'active' ? '开发中' : '已合并') + '">'
+      + '<div class="branch-top"><span class="dot"></span><span class="branch-name">' + esc(branch.name) + '</span></div>'
+      + '<div class="branch-meta"><span>' + (branch.status === 'active' ? '开发中' : '已合并') + '</span><span class="branch-target' + (targetReleased ? ' is-released' : '') + '">目标 ' + esc(branch.target) + (targetReleased ? ' · 已发布' : '') + '</span></div>'
+      + '<div class="branch-from">创建自 <b>' + esc(branch.from) + '</b> · ' + branch.commits + ' 个提交</div>'
+      + '</div></article>';
+  }
+
+  function renderBoard() {
+    var positions = {};
+    $all('.col-body').forEach(function (element) { positions[element.id] = element.scrollTop; });
+    var planned = VM.versionsByStatus(state, 'planned').slice().sort(function (a, b) {
+      if (a.targetDate < b.targetDate) return -1;
+      if (a.targetDate > b.targetDate) return 1;
+      return 0;
+    });
+    var frozen = VM.versionsByStatus(state, 'frozen');
+    var released = VM.versionsByStatus(state, 'released');
+    var active = VM.activeBranches(state);
+    $('#col-planned').innerHTML = planned.map(versionCard).join('') || emptyState('暂无计划版本', '创建一个版本，安排下一轮发布。');
+    $('#col-dev').innerHTML = active.map(branchCard).join('') || emptyState('暂无开发分支', '从最近的提交创建分支，开始开发。');
+    $('#col-frozen').innerHTML = frozen.map(versionCard).join('') || emptyState('暂无冻结版本', '冻结计划版本后，这里会显示截止提交与发布检查。');
+    $('#col-released').innerHTML = released.map(versionCard).join('') || emptyState('暂无已发布版本', '发布完成后，版本会归档到这里。');
+    $all('.col-body').forEach(function (element) { element.scrollTop = positions[element.id] || 0; });
+    setCount('count-planned', planned.length);
+    setCount('count-dev', active.length);
+    setCount('count-frozen', frozen.length);
+    setCount('count-released', released.length);
+    flashId = null;
+  }
+
+  function versionInspector(id) {
+    var version = VM.versionById(state, id);
+    if (!version) return '<header class="ins-head"><div class="ins-kicker">版本详情</div><h2 class="ins-title">—</h2><p class="ins-sub">选择一个版本或分支</p></header>';
+    var info = VM.versionBranchSummary(state, version);
+    var planned = version.status === 'planned';
+    var released = version.status === 'released';
+    var checks = planned ? VM.planningChecks(state, version) : version.checks;
+    var progress = VM.progressOf(checks);
+    var kicker = planned ? '计划版本' : released ? '已发布版本' : '冻结版本';
+    var sub = planned ? '计划中 · 目标 ' + version.targetDate : released ? '已发布 · ' + version.releasedAt : '已冻结 · 等待发布';
+    var facts;
+    if (planned) {
+      facts = [
+        { label: '目标日期', value: version.targetDate },
+        { label: '范围', value: version.cards + ' 张卡' },
+        { label: '关联分支', value: info.total + ' 个' },
+        { label: '截止提交', value: '未绑定' }
+      ];
+    } else if (released) {
+      facts = [
+        { label: '发布 tag', value: version.tag },
+        { label: '截止提交', value: version.cutoff },
+        { label: '发布卡数', value: version.cards + ' 张' },
+        { label: '发布日期', value: version.releasedAt }
+      ];
+    } else {
+      facts = [
+        { label: '截止提交', value: version.cutoff },
+        { label: '范围', value: version.cards + ' 张卡' },
+        { label: '分支', value: info.total + ' 个 · ' + info.merged + ' 已合并' },
+        { label: '目标日期', value: version.targetDate }
+      ];
+    }
+    var callout = planned
+      ? '尚未绑定截止提交。冻结时会确定范围，之后的提交不再自动计入。'
+      : released
+        ? '已发布，截止提交不再接受新的合并。'
+        : '截止 ' + version.cutoff + ' 之后的提交不会自动计入这个版本。';
+    var actions;
+    if (planned) {
+      actions = '<button class="btn primary" type="button" data-action="freeze" data-id="' + esc(version.id) + '">冻结 ' + esc(version.number) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch" data-id="' + esc(version.id) + '">创建分支</button>';
+    } else if (released) {
+      actions = '<button class="btn primary" type="button" data-action="record" data-id="' + esc(version.id) + '">查看发布记录</button>'
+        + '<button class="btn" type="button" data-action="create-branch" data-id="' + esc(version.id) + '">创建分支</button>';
+    } else {
+      actions = '<button class="btn primary" type="button" data-action="release" data-id="' + esc(version.id) + '">发布 ' + esc(version.number) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch" data-id="' + esc(version.id) + '">创建分支</button>';
+    }
+    return '<header class="ins-head">'
+      + '<div class="ins-kicker">' + kicker + '</div>'
+      + '<h2 class="ins-title">' + esc(version.number) + '</h2>'
+      + '<p class="ins-sub">' + esc(sub) + '</p>'
+      + '</header>'
+      + '<div class="ins-body">'
+      + progressHtml(planned ? '计划完成度' : '发布完成度', progress, released)
+      + factsHtml(facts)
+      + '<div class="callout' + (released ? ' green' : '') + '">' + esc(callout) + '</div>'
+      + '<div><div class="checks-head"><span>' + (planned ? '计划检查' : '发布检查') + '</span><b>' + progress.done + ' / ' + progress.total + '</b></div>' + checksHtml(checks) + '</div>'
+      + '</div>'
+      + '<footer class="ins-actions">' + actions
+      + '<button class="ins-link" type="button" data-action="advanced">高级 Git 详情 <span>→</span></button>'
+      + '</footer>';
+  }
+
+  function branchInspector(id) {
+    var branch = VM.branchById(state, id);
+    if (!branch) return '<header class="ins-head"><div class="ins-kicker">分支详情</div><h2 class="ins-title mono">—</h2><p class="ins-sub">选择一个版本或分支</p></header>';
+    var target = VM.versionById(state, branch.target);
+    var merged = branch.status === 'merged';
+    var targetFrozen = Boolean(target && target.status === 'frozen');
+    var targetReleased = Boolean(target && target.status === 'released');
+    var checks = VM.branchChecks(state, branch);
+    var progress = VM.progressOf(checks);
+    var sub = merged ? '已合并 · ' + (branch.mergedInto || branch.target) : targetReleased ? '开发中 · 目标 ' + branch.target + ' 已发布' : '开发中 · 目标 ' + branch.target;
+    var facts;
+    if (merged) {
+      facts = [
+        { label: '创建自', value: branch.from },
+        { label: '目标版本', value: branch.target },
+        { label: '合并状态', value: '已合并' },
+        { label: '合并时间', value: branch.mergedAt || branch.updated }
+      ];
+    } else {
+      facts = [
+        { label: '创建自', value: branch.from },
+        { label: '目标版本', value: branch.target },
+        { label: '提交数', value: branch.commits + ' 个' },
+        { label: '最近更新', value: branch.updated }
+      ];
+    }
+    var callout = merged
+      ? '已合并到 ' + (branch.mergedInto || branch.target) + '，分支关闭；继续开发请新建分支。'
+      : targetFrozen
+        ? '目标版本 ' + branch.target + ' 已冻结，可以在发布前合并。'
+        : targetReleased
+          ? '目标版本 ' + branch.target + ' 已发布，不能合并；请为新版本创建分支。'
+          : '目标版本 ' + branch.target + ' 还没冻结，冻结后才能合并。';
+    var actions;
+    if (merged) {
+      actions = '<button class="btn primary" type="button" data-action="open-version" data-id="' + esc(branch.mergedInto || branch.target) + '">查看 ' + esc(branch.mergedInto || branch.target) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch">创建分支</button>';
+    } else if (targetFrozen) {
+      actions = '<button class="btn primary" type="button" data-action="merge" data-id="' + esc(branch.id) + '">合并到 ' + esc(branch.target) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch">创建分支</button>';
+    } else if (targetReleased) {
+      actions = '<button class="btn primary" type="button" data-action="open-version" data-id="' + esc(branch.target) + '">查看 ' + esc(branch.target) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch">创建分支</button>';
+    } else {
+      actions = '<button class="btn primary" type="button" data-action="open-version" data-id="' + esc(branch.target) + '">查看目标版本 ' + esc(branch.target) + '</button>'
+        + '<button class="btn" type="button" data-action="create-branch">创建分支</button>';
+    }
+    return '<header class="ins-head">'
+      + '<div class="ins-kicker">' + (merged ? '已合并分支' : '开发分支') + '</div>'
+      + '<h2 class="ins-title mono">' + esc(branch.name) + '</h2>'
+      + '<p class="ins-sub">' + esc(sub) + '</p>'
+      + '</header>'
+      + '<div class="ins-body">'
+      + progressHtml('合并完成度', progress, merged)
+      + factsHtml(facts)
+      + '<div class="callout' + (merged ? ' green' : '') + '">' + esc(callout) + '</div>'
+      + '<div><div class="checks-head"><span>合并检查</span><b>' + progress.done + ' / ' + progress.total + '</b></div>' + checksHtml(checks) + '</div>'
+      + '</div>'
+      + '<footer class="ins-actions">' + actions
+      + '<button class="ins-link" type="button" data-action="advanced">高级 Git 详情 <span>→</span></button>'
+      + '</footer>';
+  }
+
+  function renderInspector(animate) {
+    var selected = state.selected;
+    inspector.innerHTML = selected.type === 'version' ? versionInspector(selected.id) : branchInspector(selected.id);
+    inspector.dataset.selected = selected.type + ':' + selected.id;
+    if (animate) {
+      inspector.classList.remove('swap');
+      void inspector.offsetWidth;
+      inspector.classList.add('swap');
+    }
+  }
+
+  function renderHeader() {
+    var data = VM.summary(state);
+    $('#meta-current').textContent = data.current ? data.current.number : '—';
+    $('#meta-next').textContent = data.next ? data.next.number : '—';
+    $('#meta-updated').textContent = data.updatedAt;
+  }
+
+  function renderRail() {
+    var data = VM.summary(state);
+    ['planned', 'dev', 'frozen', 'released'].forEach(function (stage) {
+      var step = document.querySelector('.rail-step[data-stage="' + stage + '"]');
+      if (!step) return;
+      step.classList.toggle('is-active', data.activeStage === stage);
+      if (data.activeStage === stage) step.setAttribute('aria-current', 'step');
+      else step.removeAttribute('aria-current');
+      setRailCount('rail-' + stage + '-count', data.counts[stage], stage === 'dev' ? '分支' : '版本');
+    });
+    var current = data.current;
+    var summaryElement = $('#rail-summary');
+    if (!current) {
+      summaryElement.innerHTML = '<span>还没有版本</span>';
+      return;
+    }
+    var checks = current.status === 'planned' ? VM.planningChecks(state, current) : current.checks;
+    var progress = VM.progressOf(checks);
+    var barClass = current.status === 'released' || progress.pct === 100 ? 'green' : '';
+    summaryElement.innerHTML = '<b>' + esc(current.number) + '</b><span>' + STATUS_TEXT[current.status] + '</span><span class="mini"><i class="' + barClass + '" style="width:' + progress.pct + '%"></i></span><span>' + (current.status === 'planned' ? '计划' : '检查') + ' ' + progress.done + '/' + progress.total + '</span>';
+  }
+
+  function renderAll() {
+    renderBoard();
+    renderInspector(true);
+    renderHeader();
+    renderRail();
+  }
+
+  function clearFormErrors(form) {
+    $all('.field.has-error', form).forEach(function (field) {
+      field.classList.remove('has-error');
+      var error = field.querySelector('.err');
+      if (error) error.textContent = '';
+    });
+  }
+
+  function showFormErrors(form, errors) {
+    clearFormErrors(form);
+    var firstControl = null;
+    Object.keys(errors).forEach(function (key) {
+      var field = form.querySelector('[data-field="' + key + '"]');
+      if (!field) return;
+      field.classList.add('has-error');
+      var error = field.querySelector('.err');
+      if (error) error.textContent = errors[key];
+      if (!firstControl) firstControl = field.querySelector('.control');
+    });
+    if (firstControl) firstControl.focus();
+  }
+
+  function bindFieldClear(form) {
+    function clear(event) {
+      var field = event.target.closest('.field');
+      if (!field) return;
+      field.classList.remove('has-error');
+      var error = field.querySelector('.err');
+      if (error) error.textContent = '';
+    }
+    form.addEventListener('input', clear);
+    form.addEventListener('change', clear);
+  }
+
+  function openVersionForm() {
+    versionForm.reset();
+    clearFormErrors(versionForm);
+    $('#version-date').value = defaultTargetDate();
+    if (!versionDialog.open) versionDialog.showModal();
+    window.setTimeout(function () { $('#version-number').focus(); }, 40);
+  }
+
+  function openBranchForm(options) {
+    options = options || {};
+    branchForm.reset();
+    clearFormErrors(branchForm);
+    var targets = state.versions.filter(function (version) { return version.status !== 'released'; });
+    var targetSelect = $('#branch-target');
+    targetSelect.innerHTML = targets.map(function (version) {
+      return '<option value="' + esc(version.number) + '">' + esc(version.number) + ' · ' + STATUS_TEXT[version.status] + '</option>';
+    }).join('') || '<option value="">先创建一个版本</option>';
+    var preferred = null;
+    var i;
+    if (options.targetId) {
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].number === options.targetId) { preferred = targets[i]; break; }
+      }
+    }
+    if (!preferred) {
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].status === 'planned') { preferred = targets[i]; break; }
+      }
+    }
+    if (!preferred) {
+      for (i = 0; i < targets.length; i++) {
+        if (targets[i].status === 'frozen') { preferred = targets[i]; break; }
+      }
+    }
+    if (!preferred) preferred = targets[0] || null;
+    if (preferred) targetSelect.value = preferred.number;
+    var commitSelect = $('#branch-commit');
+    commitSelect.innerHTML = VM.COMMITS.map(function (commit) {
+      return '<option value="' + esc(commit.hash) + '">' + esc(commit.hash) + ' · ' + esc(commit.message) + '（' + esc(commit.branch) + '）</option>';
+    }).join('');
+    var preferredCommit = options.from || (preferred && preferred.cutoff) || '8e41b7';
+    var hasCommit = false;
+    for (i = 0; i < VM.COMMITS.length; i++) {
+      if (VM.COMMITS[i].hash === preferredCommit) { hasCommit = true; break; }
+    }
+    commitSelect.value = hasCommit ? preferredCommit : '8e41b7';
+    if (!branchDialog.open) branchDialog.showModal();
+    window.setTimeout(function () { $('#branch-name').focus(); }, 40);
+  }
+
+  function openPreview(preview) {
+    if (!preview || !preview.ok) {
+      toast((preview && preview.error) || '这个操作现在不可用');
+      return;
+    }
+    pendingPreview = preview;
+    $('#preview-kicker').textContent = preview.kicker;
+    $('#preview-title').textContent = preview.title;
+    $('#preview-sub').textContent = preview.sub;
+    $('#preview-facts').innerHTML = preview.facts.map(factHtml).join('');
+    $('#preview-steps').innerHTML = preview.steps.map(function (step, index) {
+      return '<li><span class="idx">' + (index + 1) + '</span><span>' + esc(step) + '</span></li>';
+    }).join('');
+    $('#preview-warning').textContent = preview.warning;
+    var confirmButton = $('#preview-confirm');
+    var ackWrap = $('#preview-ack-wrap');
+    var ack = $('#preview-ack');
+    confirmButton.textContent = preview.confirmLabel;
+    if (preview.requiresAcknowledgement) {
+      ackWrap.hidden = false;
+      ack.checked = false;
+      $('#preview-ack-label').textContent = preview.acknowledgementLabel;
+      confirmButton.disabled = true;
+    } else {
+      ackWrap.hidden = true;
+      ack.checked = false;
+      confirmButton.disabled = false;
+    }
+    if (!previewDialog.open) previewDialog.showModal();
+  }
+
+  function openRecord(id) {
+    var version = VM.versionById(state, id);
+    if (!version || version.status !== 'released') {
+      toast('这个版本还没有发布记录');
+      return;
+    }
+    var progress = VM.releaseProgress(version);
+    $('#record-title').textContent = '发布记录 ' + version.number;
+    $('#record-sub').textContent = '发布于 ' + version.releasedAt + ' · tag ' + version.tag;
+    $('#record-body').innerHTML = factsHtml([
+      { label: '截止提交', value: version.cutoff },
+      { label: '发布卡数', value: version.cards + ' 张' },
+      { label: '发布检查', value: progress.done + ' / ' + progress.total },
+      { label: '发布渠道', value: 'GitHub Release' }
+    ])
+      + '<div class="record-list">'
+      + '<div class="record-row"><span>Windows 构建</span><b>Starfall-' + esc(version.number) + '-win64.zip</b></div>'
+      + '<div class="record-row"><span>发布说明</span><b>' + version.cards + ' 条变更</b></div>'
+      + '<div class="record-row"><span>标签</span><b>' + esc(version.tag) + '</b></div>'
+      + '</div>'
+      + '<div><div class="checks-head"><span>发布检查</span><b>' + progress.done + ' / ' + progress.total + '</b></div>' + checksHtml(version.checks) + '</div>';
+    if (!recordDialog.open) recordDialog.showModal();
+  }
+
+  function renderDrawer() {
+    var graph = VM.getGitGraph(state);
+    var branches = graph.branches.map(function (branch) {
+      return '<div class="git-branch"><span class="dot ' + esc(branch.tone) + '"></span><div class="git-branch-main"><div class="git-branch-name">' + esc(branch.name) + '</div><div class="git-branch-msg">' + esc(branch.message) + '</div></div><div class="git-branch-head">' + esc(branch.head) + '</div></div>';
+    }).join('');
+    var commits = graph.commits.map(function (commit) {
+      return '<div class="commit-row"><span class="hash">' + esc(commit.hash) + '</span><span class="msg">' + esc(commit.message) + '</span><span class="tag">' + esc(commit.branch) + '</span></div>';
+    }).join('');
+    $('#drawer-body').innerHTML = '<section class="drawer-section"><div class="drawer-label">分支</div>' + branches + '</section><section class="drawer-section"><div class="drawer-label">最近提交</div><div class="commit-list">' + commits + '</div></section>';
+  }
+
+  function openDrawer() {
+    if (drawerTimer) { window.clearTimeout(drawerTimer); drawerTimer = null; }
+    drawerLayer.classList.remove('is-closing');
+    drawerReturnFocus = document.activeElement;
+    renderDrawer();
+    drawerLayer.hidden = false;
+    window.setTimeout(function () {
+      var close = $('#drawer-close');
+      if (close) close.focus();
+    }, 30);
+  }
+
+  function closeDrawer() {
+    if (drawerLayer.hidden || drawerTimer) return;
+    drawerLayer.classList.add('is-closing');
+    drawerTimer = window.setTimeout(function () {
+      drawerLayer.hidden = true;
+      drawerLayer.classList.remove('is-closing');
+      drawerTimer = null;
+      if (drawerReturnFocus && typeof drawerReturnFocus.focus === 'function') drawerReturnFocus.focus();
+    }, 170);
+  }
+
+  function toast(message) {
+    var element = $('#toast');
+    element.textContent = message;
+    element.classList.add('show');
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { element.classList.remove('show'); }, 2800);
+  }
+
+  function selectTarget(type, id, restoreFocus) {
+    var result = VM.select(state, type, id);
+    if (!result.ok) return;
+    renderAll();
+    if (restoreFocus) {
+      var target = document.querySelector('[data-select="' + type + ':' + id + '"]');
+      if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+    }
+  }
+
+  function handleAction(action, id) {
+    if (action === 'create-version') { openVersionForm(); return; }
+    if (action === 'create-branch') {
+      var version = id ? VM.versionById(state, id) : null;
+      openBranchForm({ targetId: version ? version.id : null, from: version && version.cutoff ? version.cutoff : null });
+      return;
+    }
+    if (action === 'freeze') { openPreview(VM.buildFreezePreview(state, id)); return; }
+    if (action === 'release') { openPreview(VM.buildReleasePreview(state, id)); return; }
+    if (action === 'merge') { openPreview(VM.buildMergePreview(state, id)); return; }
+    if (action === 'record') { openRecord(id); return; }
+    if (action === 'advanced') { openDrawer(); return; }
+    if (action === 'open-version') { selectTarget('version', id, false); return; }
+  }
+
+  function onBoardClick(event) {
+    var action = event.target.closest('[data-action]');
+    if (action) {
+      event.preventDefault();
+      handleAction(action.getAttribute('data-action'), action.getAttribute('data-id'));
+      return;
+    }
+    var selectable = event.target.closest('[data-select]');
+    if (!selectable) return;
+    var parts = selectable.getAttribute('data-select').split(':');
+    selectTarget(parts[0], parts.slice(1).join(':'), false);
+  }
+
+  function onBoardKeydown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+    var selectable = event.target.closest('[data-select]');
+    if (!selectable || event.target.closest('button')) return;
+    event.preventDefault();
+    var parts = selectable.getAttribute('data-select').split(':');
+    selectTarget(parts[0], parts.slice(1).join(':'), true);
+  }
+
+  function onInspectorClick(event) {
+    var action = event.target.closest('[data-action]');
+    if (!action) return;
+    event.preventDefault();
+    handleAction(action.getAttribute('data-action'), action.getAttribute('data-id'));
+  }
+
+  board.addEventListener('click', onBoardClick);
+  board.addEventListener('keydown', onBoardKeydown);
+  inspector.addEventListener('click', onInspectorClick);
+  $('#btn-create-version').addEventListener('click', openVersionForm);
+  $('#btn-create-version-col').addEventListener('click', openVersionForm);
+  $('#btn-create-branch').addEventListener('click', function () { openBranchForm({}); });
+  $('#btn-advanced').addEventListener('click', openDrawer);
+
+  versionForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var result = VM.createVersion(state, {
+      number: $('#version-number').value,
+      targetDate: $('#version-date').value,
+      scope: $('#version-scope').value
+    });
+    if (!result.ok) { showFormErrors(versionForm, result.errors); return; }
+    versionDialog.close();
+    flashId = result.version.id;
+    renderAll();
+    toast('已加入计划：' + result.version.number);
+  });
+
+  branchForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var result = VM.createBranch(state, {
+      name: $('#branch-name').value,
+      from: $('#branch-commit').value,
+      target: $('#branch-target').value
+    });
+    if (!result.ok) { showFormErrors(branchForm, result.errors); return; }
+    branchDialog.close();
+    flashId = result.branch.id;
+    renderAll();
+    toast('分支已创建：' + result.branch.name);
+  });
+
+  bindFieldClear(versionForm);
+  bindFieldClear(branchForm);
+
+  $('#preview-confirm').addEventListener('click', function () {
+    var preview = pendingPreview;
+    if (!preview || !preview.action) return;
+    if (preview.requiresAcknowledgement && !$('#preview-ack').checked) {
+      toast('先确认未合并分支的处理方式');
+      return;
+    }
+    var action = preview.action;
+    var result = null;
+    if (action.type === 'freeze') result = VM.freezeVersion(state, action.id, action.cutoff);
+    else if (action.type === 'release') result = VM.releaseVersion(state, action.id, todayISO(), { acknowledgeUnmerged: Boolean(preview.requiresAcknowledgement) });
+    else if (action.type === 'merge') result = VM.mergeBranch(state, action.id);
+    if (!result || !result.ok) {
+      toast(result && result.error ? result.error : '操作没有完成');
+      return;
+    }
+    previewDialog.close();
+    pendingPreview = null;
+    flashId = action.id;
+    renderAll();
+    if (action.type === 'freeze') toast(result.version.number + ' 已冻结，截止提交 ' + result.version.cutoff);
+    else if (action.type === 'release') toast(result.version.number + ' 已发布，tag ' + result.version.tag);
+    else toast('已合并 ' + result.branch.name + ' 到 ' + result.branch.mergedInto);
+  });
+
+  $all('[data-close-dialog]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var dialog = button.closest('dialog');
+      if (dialog) dialog.close();
+    });
+  });
+
+  [versionDialog, branchDialog, previewDialog, recordDialog].forEach(function (dialog) {
+    dialog.addEventListener('click', function (event) {
+      if (event.target === dialog) dialog.close();
+    });
+  });
+
+  previewDialog.addEventListener('close', function () {
+    pendingPreview = null;
+    var ack = $('#preview-ack');
+    if (ack) ack.checked = false;
+    var confirmButton = $('#preview-confirm');
+    if (confirmButton) confirmButton.disabled = false;
+    var wrap = $('#preview-ack-wrap');
+    if (wrap) wrap.hidden = true;
+  });
+
+  $('#preview-ack').addEventListener('change', function () {
+    if (!pendingPreview || !pendingPreview.requiresAcknowledgement) return;
+    $('#preview-confirm').disabled = !$('#preview-ack').checked;
+  });
+
+  drawerLayer.addEventListener('click', function (event) {
+    if (event.target.closest('[data-close-drawer]')) closeDrawer();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !drawerLayer.hidden) {
+      if (document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (event.key === 'Tab' && !drawerLayer.hidden) {
+      var focusables = $all('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', drawerLayer).filter(function (element) {
+        return !element.disabled && element.offsetParent !== null;
+      });
+      if (!focusables.length) return;
+      var first = focusables[0];
+      var last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  renderAll();
+  window.setTimeout(function () { document.body.classList.remove('booting'); }, 1300);
+})();
+</script>
+</body>
+</html>
