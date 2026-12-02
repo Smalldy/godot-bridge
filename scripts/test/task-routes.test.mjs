@@ -5,12 +5,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { registerTaskRoutes, STATE_PATH, META_PATH, ACTION_PATH, TASK_PATH, LIST_PATH, WORKTREES_PATH, ACTIVITY_PATH, DIAGNOSTICS_PATH } from '../../plugin/task-center/routes.mjs'
+import { registerTaskRoutes, STATE_PATH, META_PATH, ACTION_PATH, TASK_PATH, LIST_PATH, WORKTREES_PATH, ACTIVITY_PATH, DIAGNOSTICS_PATH, VERSIONS_PATH } from '../../plugin/task-center/routes.mjs'
 import { pruneBoundedCache } from '../../plugin/task-center/api.mjs'
 import { boardCacheStats, boardPath } from '../../plugin/task-center/board.mjs'
 import { tasksArchivePath } from '../../plugin/task-center/archive.mjs'
 import { createSessionArchive } from '../../plugin/task-center/state.mjs'
-import { TASK_LEASE_MS } from '../../plugin/task-center/schema.mjs'
+import { MAX_VERSIONS_BYTES, TASK_LEASE_MS } from '../../plugin/task-center/schema.mjs'
+// T-300: the ledger path is the store's own (the route must read exactly it).
+import { versionsPath } from '../../plugin/task-center/versions.mjs'
 import { createFakeTaskAgents, createRig, createTask, PROJECT, seedBoard, sleep } from './support/fixtures.mjs'
 
 let failures = 0
@@ -86,10 +88,10 @@ const post = (body, headers) =>
 const routeAgents = createFakeTaskAgents()
 const rig = createRig({ taskAgents: routeAgents })
 const surface = install(rig)
-check('registers state, meta, activity, action, task, list, worktrees and diagnostics', surface.specs.length === 8, String(surface.specs.length))
+check('registers state, meta, activity, action, task, list, worktrees, diagnostics and versions', surface.specs.length === 9, String(surface.specs.length))
 check(
   'the registered paths are the documented ones',
-  [STATE_PATH, META_PATH, ACTIVITY_PATH, ACTION_PATH, TASK_PATH, LIST_PATH, WORKTREES_PATH, DIAGNOSTICS_PATH].every((path) => surface.byPath.has(path)),
+  [STATE_PATH, META_PATH, ACTIVITY_PATH, ACTION_PATH, TASK_PATH, LIST_PATH, WORKTREES_PATH, DIAGNOSTICS_PATH, VERSIONS_PATH].every((path) => surface.byPath.has(path)),
 )
 
 // no project yet
@@ -422,6 +424,254 @@ check(
   check('diagnostics carries the scheduler block', payload.scheduler !== null && typeof payload.scheduler === 'object' && typeof payload.scheduler.ticks === 'number')
   check('the dispatch probe has no roster fields', payload.dispatch !== undefined && payload.dispatch.members === undefined && payload.dispatch.membersReadable === undefined && payload.dispatch.hasAgentTeams === undefined, JSON.stringify(payload.dispatch))
   check('the dispatch probe reports the subagent service', payload.dispatch.available === true && Array.isArray(payload.dispatch.subagentProviders))
+}
+
+// ── T-300: the version ledger has its own READ-ONLY route ───────────────────
+// The version page (V3) reads the real <project>/.agents/versions.json; without
+// this route it would keep the prototype's mock data. The route obeys the SAME
+// project rules as /state, /meta, /list and /activity, answers the empty state
+// as a SUCCESS, refuses structural damage with a typed code in a 200 body, skips
+// a single bad row, and never writes a byte (the fake fs's version tokens are
+// the proof). One request always describes exactly ONE project.
+{
+  const versionsRig = createRig({ taskAgents: createFakeTaskAgents() })
+  const versionsSurface = install(versionsRig)
+  const ledgerPath = versionsPath(PROJECT)
+  // A real card, so the hot board can vouch for one scoped id and not another.
+  const scopedCard = await createTask(versionsRig, { title: 'T-300 scoped card' })
+  const missingTask = 'T-404'
+
+  function seedVersions(project, value) {
+    versionsRig.fs.dirs.add(project)
+    versionsRig.fs.dirs.add(join(project, '.agents'))
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n'
+    versionsRig.fs.files.set(versionsPath(project), { text: text, version: 'seed-' + String(text.length) })
+    return text
+  }
+
+  function versionRow(number, overrides) {
+    return Object.assign(
+      {
+        number: number,
+        status: 'planned',
+        commit: null,
+        targetDate: '2027-01-15',
+        scope: 'Boss room and save rework',
+        scopeTaskIds: [],
+        tag: null,
+        releasedAt: null,
+        createdAt: '2026-12-02T12:00:00.000Z',
+        updatedAt: '2026-12-02T12:00:00.000Z',
+        createdBy: 'session-abc',
+      },
+      overrides === undefined ? {} : overrides,
+    )
+  }
+
+  function branchRow(name, targetVersion, overrides) {
+    return Object.assign(
+      {
+        name: name,
+        fromCommit: 'a13f90',
+        targetVersion: targetVersion,
+        status: 'active',
+        mergedInto: null,
+        mergedAt: null,
+        createdAt: '2026-11-29T00:00:00.000Z',
+        updatedAt: '2026-11-29T00:00:00.000Z',
+      },
+      overrides === undefined ? {} : overrides,
+    )
+  }
+
+  function versionStore(versions, branches, revision) {
+    return { version: 1, revision: revision, versions: versions, branches: branches, updatedAt: '2026-12-02T13:00:00.000Z' }
+  }
+
+  // 1) a missing ledger is the EMPTY STATE — indistinguishable from "no plan yet"
+  let res = await call(versionsSurface, VERSIONS_PATH, {})
+  let payload = res.json()
+  check(
+    'T-300 /versions answers on the bound project',
+    res.status === 200 && payload.ok === true && payload.project === PROJECT && payload.projectRoot === PROJECT && typeof payload.projectId === 'string',
+    res.text.substring(0, 400),
+  )
+  check(
+    'T-300 a missing ledger is the empty state, not an error and not a 404',
+    payload.existed === false &&
+      payload.revision === 0 &&
+      payload.version === 1 &&
+      Array.isArray(payload.versions) &&
+      payload.versions.length === 0 &&
+      payload.branches.length === 0 &&
+      payload.skipped.length === 0,
+    res.text.substring(0, 400),
+  )
+  check(
+    'T-300 the empty answer still carries counts and serverTime',
+    payload.counts.planned === 0 &&
+      payload.counts.frozen === 0 &&
+      payload.counts.released === 0 &&
+      payload.counts.branchesActive === 0 &&
+      payload.counts.branchesMerged === 0 &&
+      typeof payload.serverTime === 'string' &&
+      payload.resolvedFrom === 'session',
+    JSON.stringify(payload.counts) + ' ' + String(payload.serverTime) + ' ' + String(payload.resolvedFrom),
+  )
+
+  // 2) the documented contract, with one scoped id that exists and one that does not
+  const ledgerText = seedVersions(
+    PROJECT,
+    versionStore(
+      [
+        versionRow('v0.5.0', { scopeTaskIds: [scopedCard.id, missingTask] }),
+        versionRow('v0.4.0', { status: 'frozen', commit: 'b12cd3', targetDate: '2027-02-01' }),
+        versionRow('v0.3.0', { status: 'released', tag: 'v0.3.0', releasedAt: '2026-11-01T00:00:00.000Z' }),
+      ],
+      [
+        branchRow('feature-boss-room', 'v0.4.0'),
+        branchRow('fix-save-corruption', 'v0.3.0', { status: 'merged', mergedInto: 'v0.3.0', mergedAt: '2026-11-02T00:00:00.000Z' }),
+      ],
+      3,
+    ),
+  )
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check(
+    'T-300 the answer carries the contract fields',
+    ['ok', 'project', 'projectId', 'projectRoot', 'resolvedFrom', 'version', 'revision', 'counts', 'existed', 'versions', 'branches', 'skipped', 'serverTime'].every(
+      (key) => payload[key] !== undefined,
+    ),
+    Object.keys(payload).join(','),
+  )
+  check(
+    'T-300 a version row carries number/status/commit/targetDate/scope/scopeTaskIds/tag/releasedAt',
+    payload.versions[0].number === 'v0.5.0' &&
+      payload.versions[0].status === 'planned' &&
+      payload.versions[0].commit === null &&
+      payload.versions[0].targetDate === '2027-01-15' &&
+      payload.versions[0].scope === 'Boss room and save rework' &&
+      payload.versions[0].scopeTaskIds.join(',') === scopedCard.id + ',' + missingTask &&
+      payload.versions[0].tag === null &&
+      payload.versions[0].releasedAt === null,
+    JSON.stringify(payload.versions[0]),
+  )
+  check(
+    'T-300 unknownTaskIds is the READ-TIME cross-check against the hot board',
+    payload.versions[0].unknownTaskIds.join(',') === missingTask && payload.versions[1].unknownTaskIds.length === 0,
+    JSON.stringify(payload.versions.map((row) => row.unknownTaskIds)),
+  )
+  check(
+    'T-300 a frozen version keeps its cutoff commit and a released one its record',
+    payload.versions[1].status === 'frozen' && payload.versions[1].commit === 'b12cd3' && payload.versions[2].status === 'released' && payload.versions[2].tag === 'v0.3.0',
+    JSON.stringify([payload.versions[1], payload.versions[2]]),
+  )
+  check(
+    'T-300 a branch carries from/target/status and the merge record',
+    payload.branches.length === 2 &&
+      payload.branches[0].fromCommit === 'a13f90' &&
+      payload.branches[0].targetVersion === 'v0.4.0' &&
+      payload.branches[0].mergedInto === null &&
+      payload.branches[1].status === 'merged' &&
+      payload.branches[1].mergedInto === 'v0.3.0',
+    JSON.stringify(payload.branches),
+  )
+  check(
+    'T-300 counts are derived on the server, column by column',
+    payload.counts.planned === 1 && payload.counts.frozen === 1 && payload.counts.released === 1 && payload.counts.branchesActive === 1 && payload.counts.branchesMerged === 1,
+    JSON.stringify(payload.counts),
+  )
+  check(
+    'T-300 a read never rewrites the ledger',
+    versionsRig.fs.files.get(ledgerPath).text === ledgerText && versionsRig.fs.files.get(ledgerPath).version === 'seed-' + String(ledgerText.length),
+    String(versionsRig.fs.files.get(ledgerPath).version),
+  )
+
+  // 3) one bad row is skipped and reported; the rest of the page still reads
+  const mixedText = seedVersions(
+    PROJECT,
+    versionStore([versionRow('v0.6.0'), versionRow('v0.6.0', { status: 'frozen', commit: 'abc' }), versionRow('v0.7.0', { status: 'shipped' })], [], 4),
+  )
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check(
+    'T-300 one bad row is skipped, not a whole-file failure',
+    payload.ok === true && payload.existed === true && payload.revision === 4 && payload.versions.length === 1 && payload.versions[0].number === 'v0.6.0' && payload.skipped.length === 2,
+    JSON.stringify({ versions: payload.versions.map((row) => row.number), skipped: payload.skipped }),
+  )
+  check(
+    'T-300 skipped names the kind, the index and the reason',
+    payload.skipped[0].kind === 'version' && payload.skipped[0].index === 1 && payload.skipped[0].reason === 'duplicate-number' && payload.skipped[1].reason === 'invalid-status',
+    JSON.stringify(payload.skipped),
+  )
+  check('T-300 a skipped row never rewrites the file', versionsRig.fs.files.get(ledgerPath).text === mixedText)
+
+  // 4) structural damage is a typed refusal in a 200 body, and every byte stays
+  const corruptText = '{"version":1,"revision":0,"versions":[' 
+  seedVersions(PROJECT, corruptText)
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check('T-300 invalid JSON is a typed refusal', res.status === 200 && payload.ok === false && payload.code === 'versions-unparseable', res.text.substring(0, 300))
+  check('T-300 invalid JSON is never rewritten', versionsRig.fs.files.get(ledgerPath).text === corruptText)
+
+  const futureText = JSON.stringify({ version: 2, revision: 0, versions: [], branches: [] })
+  seedVersions(PROJECT, futureText)
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check('T-300 a future schema version is unsupported-version', res.status === 200 && payload.ok === false && payload.code === 'unsupported-version', res.text.substring(0, 300))
+  check('T-300 a future schema version leaves the bytes untouched', versionsRig.fs.files.get(ledgerPath).text === futureText)
+
+  const hugeText = ' '.repeat(MAX_VERSIONS_BYTES + 1)
+  seedVersions(PROJECT, hugeText)
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check('T-300 an oversized ledger is versions-too-large', res.status === 200 && payload.ok === false && payload.code === 'versions-too-large', res.text.substring(0, 300))
+  check('T-300 an oversized ledger is not rewritten', versionsRig.fs.files.get(ledgerPath).text === hugeText)
+
+  // 5) no bound project is the setup code every other read gives
+  versionsRig.state.setSessionRoot(TEST_SESSION, null)
+  res = await call(versionsSurface, VERSIONS_PATH, {})
+  payload = res.json()
+  check(
+    'T-300 no bound project answers no-project-bound, not a ledger',
+    res.status === 200 && payload.ok === false && payload.code === 'no-project-bound' && payload.resolvedFrom === 'unbound',
+    res.text,
+  )
+  versionsRig.state.setSessionRoot(TEST_SESSION, PROJECT)
+
+  // 6) two projects never share a ledger; an explicit pin reads THAT project
+  seedVersions(PROJECT, versionStore([versionRow('v0.9.0')], [], 5))
+  const OTHER_PROJECT = PROJECT + '-versions-other'
+  seedBoard(versionsRig.fs, OTHER_PROJECT, JSON.stringify({ version: 1, tasks: [] }))
+  seedVersions(OTHER_PROJECT, versionStore([versionRow('v1.2.0')], [], 1))
+  const other = (await call(versionsSurface, VERSIONS_PATH + '?project=' + encodeURIComponent(OTHER_PROJECT), {})).json()
+  check(
+    'T-300 an explicit ?project= reads THAT project ledger',
+    other.ok === true && other.project === OTHER_PROJECT && other.versions.length === 1 && other.versions[0].number === 'v1.2.0',
+    JSON.stringify(other).substring(0, 400),
+  )
+  const own = (await call(versionsSurface, VERSIONS_PATH, {})).json()
+  check(
+    'T-300 the two projects never mix their versions',
+    own.ok === true && own.project === PROJECT && own.versions.map((row) => row.number).join(',') === 'v0.9.0',
+    JSON.stringify({ project: own.project, numbers: own.versions.map((row) => row.number) }),
+  )
+
+  // 7) a broken BOARD must not blank the version page (separate failure domains):
+  // the ledger still reads, and the cross-check says "not judged" instead of
+  // claiming every scoped card is gone.
+  seedVersions(PROJECT, versionStore([versionRow('v0.9.1', { scopeTaskIds: ['T-9'] })], [], 6))
+  const healthyBoard = versionsRig.fs.files.get(boardPath(PROJECT))
+  versionsRig.fs.files.set(boardPath(PROJECT), { text: '{ not json', version: 'broken-board' })
+  const degraded = (await call(versionsSurface, VERSIONS_PATH, {})).json()
+  check(
+    'T-300 a broken board degrades unknownTaskIds, never the ledger read',
+    degraded.ok === true && degraded.versions.length === 1 && degraded.versions[0].unknownTaskIds === null,
+    JSON.stringify(degraded).substring(0, 400),
+  )
+  versionsRig.fs.files.set(boardPath(PROJECT), healthyBoard)
+
+  console.log('PASS  T-300 /versions reads the ledger read-only, with typed refusals and no bytes written')
 }
 
 // ── T-192: the card model is enforced through the SAME route ───────────────

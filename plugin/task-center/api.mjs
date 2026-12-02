@@ -23,6 +23,7 @@ import {
   ROLE_STAGE,
   ROLE_TEMPLATE_VARIABLES,
   TASK_LEASE_MS,
+  VERSION_STATES,
   WORKFLOW_STAGES,
   defaultRoleConfig,
   legacyRoleFields,
@@ -136,6 +137,9 @@ import {
   removeFromTaskArchive,
   validateArchiveSettingsPatch,
 } from './archive.mjs'
+// T-300: the project VERSION ledger (<project>/.agents/versions.json). The store
+// module owns every rule about the file; this API is its ONE wire surface.
+import { readVersionStore } from './versions.mjs'
 import { mergeEligible, recordCandidate, recordMergeResult, refreshMergeRequest, testCandidateFor } from './merge.mjs'
 // T-153: the handoff inventory/decision rules (pure) — one definition shared by
 // onboard, /state and the create/start gates.
@@ -5739,6 +5743,92 @@ export function createApi(ctx, options) {
     return ok({ tasks: page.map((task) => buildTaskSummary(read.board, task, now, readView)), nextCursor: nextCursor, count: page.length })
   }
 
+  /**
+   * T-300: the project's VERSION ledger as its own read-only answer.
+   *
+   * One request describes ONE project: versions are project working state, never
+   * session state, so the route resolves the project with the same rules as
+   * /state, /meta and /list and this function only reads it.
+   *
+   * NAMING: the file's top-level `version` is the FILE schema version, so a
+   * version record's own number stays `number` on the wire (T-300's contract) — one
+   * answer never uses the word "version" for two different things.
+   *
+   * NOTHING here writes. readVersionStore refuses a corrupt, oversized or
+   * future-schema file as a typed code and leaves every byte alone; the board is
+   * only READ, to cross-check scopeTaskIds. `unknownTaskIds` is derived per
+   * answer and never stored; when the board itself cannot be read it is null
+   * ("not judged") rather than claiming every scoped card is gone — versions.json
+   * and tasks.json fail independently, and a broken board must not blank the
+   * version page.
+   */
+  async function versions(projectPath, options) {
+    const opts = options === undefined || options === null ? {} : options
+    projectPath = resolve(projectPath)
+    const read = await readVersionStore({ fs: ctx.fs }, { projectPath: projectPath, now: clock() })
+    if (read.ok !== true) return read
+    const projectRef = projectRefOf(projectPath)
+    const boardRead = await readBoardOrFail(projectPath)
+    const knownTaskIds = boardRead.failed === undefined ? new Set(boardRead.board.tasks.map((task) => task.id)) : null
+    // The page's four columns are counted HERE so the client computes nothing:
+    // planned / frozen / released versions, then the dev column's branches.
+    const counts = {}
+    for (const state of VERSION_STATES) counts[state] = 0
+    counts.branchesActive = 0
+    counts.branchesMerged = 0
+    const versionRows = read.versions.map((record) => {
+      counts[record.status] += 1
+      return {
+        number: record.number,
+        status: record.status,
+        // A planned version binds scope, never code: the normaliser already
+        // refuses a planned row that carries a commit.
+        commit: record.commit,
+        targetDate: record.targetDate,
+        scope: record.scope,
+        scopeTaskIds: record.scopeTaskIds,
+        unknownTaskIds: knownTaskIds === null ? null : record.scopeTaskIds.filter((id) => knownTaskIds.has(id) !== true),
+        tag: record.tag,
+        releasedAt: record.releasedAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        createdBy: record.createdBy,
+      }
+    })
+    const branchRows = read.branches.map((record) => {
+      if (record.status === 'merged') counts.branchesMerged += 1
+      else counts.branchesActive += 1
+      return {
+        name: record.name,
+        fromCommit: record.fromCommit,
+        targetVersion: record.targetVersion,
+        status: record.status,
+        mergedInto: record.mergedInto,
+        mergedAt: record.mergedAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      }
+    })
+    return ok({
+      project: projectPath,
+      projectId: projectRef.id,
+      projectRoot: projectRef.root,
+      resolvedFrom: typeof opts.resolvedFrom === 'string' ? opts.resolvedFrom : null,
+      // The FILE schema version. (readVersionStore's own `version` is the fs CAS
+      // token; the schema version lives on the store.)
+      version: read.store.version,
+      revision: read.revision,
+      existed: read.existed === true,
+      counts: counts,
+      versions: versionRows,
+      branches: branchRows,
+      // A skipped row is a READ repair reported per request; structural damage is
+      // the typed failure above instead.
+      skipped: read.skipped,
+      serverTime: new Date(clock()).toISOString(),
+    })
+  }
+
   /** How many cards one board page carries, and the hard cap a caller may ask for. */
   const BOARD_PAGE_DEFAULT = 50
   const BOARD_PAGE_MAX = 200
@@ -9150,6 +9240,9 @@ export function createApi(ctx, options) {
     worktrees: worktreesProbe,
     taskDetail: taskDetail,
     taskList: taskList,
+    // T-300: the version ledger read. Its own route, because the version page is
+    // opened rather than polled: /state and /meta stay untouched.
+    versions: versions,
     autoMergePending: autoMergePending,
     // T-261: the orphan test-round reconciler. autoMergePending calls it at boot
     // and on every tick; it is also exposed so a host can run it on its own.

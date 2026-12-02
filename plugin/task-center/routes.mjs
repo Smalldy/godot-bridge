@@ -35,6 +35,10 @@ export const WORKTREES_PATH = ROUTE_PREFIX + '/worktrees'
 // /meta: a cursored answer can never be served from a shared build cache, so a
 // client asks this endpoint for exactly "what is new since my cursor".
 export const ACTIVITY_PATH = ROUTE_PREFIX + '/activity'
+// T-300: the project's version ledger, READ-ONLY. It has its own request because
+// the version page is opened rather than polled: the 2.5 s /state poll never
+// stats versions.json, and no write action exists for the ledger yet.
+export const VERSIONS_PATH = ROUTE_PREFIX + '/versions'
 
 const MAX_BODY_BYTES = 256 * 1024
 
@@ -427,6 +431,32 @@ export function registerTaskRoutes(ctx, options) {
   }
 
   /**
+   * T-300: the version ledger of the bound project, read-only.
+   *
+   * The SAME project rules as /state, /meta, /list and /activity (session
+   * resolution, explicit pin, and T-203's "a foreground request with no session
+   * binds nothing"), so the version page can never describe a different project
+   * than the board it sits beside. There is nothing to parse beyond the shared
+   * ?project=/?session=: the ledger is read as a whole, and every refusal is a
+   * typed code in an HTTP 200 body (an empty/missing ledger is not a refusal).
+   */
+  async function handleVersions(req, res) {
+    try {
+      const sessionId = sessionFromRequest(req, null)
+      const target = await resolveProject(req, null, sessionId)
+      if (target.failed !== undefined) {
+        sendJson(res, 200, { ok: false, code: 'no-project-bound', params: {}, resolvedFrom: 'unbound' })
+        return
+      }
+      const project = target.root
+      state.noteProject(project, sessionId)
+      sendJson(res, 200, await api.versions(project, { resolvedFrom: target.resolvedFrom }))
+    } catch (error) {
+      sendJson(res, 500, { ok: false, code: 'failed', message: String((error && error.message) || error) })
+    }
+  }
+
+  /**
    * T-236: the activity timeline on its own request.
    *
    * The same project rules as /state and /meta (session resolution, explicit
@@ -520,6 +550,7 @@ export function registerTaskRoutes(ctx, options) {
     ctx.webServer.register({ kind: 'exact', path: ACTIVITY_PATH, handler: handleActivity }),
     ctx.webServer.register({ kind: 'exact', path: WORKTREES_PATH, handler: handleWorktrees }),
     ctx.webServer.register({ kind: 'exact', path: DIAGNOSTICS_PATH, handler: handleDiagnostics }),
+    ctx.webServer.register({ kind: 'exact', path: VERSIONS_PATH, handler: handleVersions }),
   ]
   return function dispose() {
     for (const disposer of disposers) disposer()

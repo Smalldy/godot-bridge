@@ -131,10 +131,12 @@ check('the tool is registered', tools.length === 1 && tools[0].name === 'task_ce
 // T-210: /meta is the deferred half of the snapshot (agent tree, worktrees,
 // environment, activity, roles, archive) so the light first paint never waits
 // for a host inventory.
-check('eight routes are registered', routes.length === 8, routes.map((route) => route.path).join(','))
+// T-300: the version ledger read is the ninth route (its own request; the
+// version page is opened, not polled).
+check('nine routes are registered', routes.length === 9, routes.map((route) => route.path).join(','))
 check(
-  'the routes include state, meta, action, task, list, worktrees, activity and diagnostics',
-  ['/state', '/meta', '/action', '/task', '/list', '/worktrees', '/activity', '/diagnostics'].every((path) => routes.some((route) => route.path === '/godot-bridge/task-center' + path)),
+  'the routes include state, meta, action, task, list, worktrees, activity, diagnostics and versions',
+  ['/state', '/meta', '/action', '/task', '/list', '/worktrees', '/activity', '/diagnostics', '/versions'].every((path) => routes.some((route) => route.path === '/godot-bridge/task-center' + path)),
   routes.map((route) => route.path).join(','),
 )
 check('an agent status listener is installed', listeners.some((entry) => entry.event === 'agent/status'))
@@ -469,7 +471,8 @@ check('teardown disposes the skill registration', skillDisposals.length === 1 &&
     secondError = error
   }
   check('the row activates with a subprocess service present', secondError === null, secondError && secondError.stack)
-  check('the tool and routes still wire up', secondTools.length === 1 && secondRoutes.length === 8, String(secondTools.length) + '/' + String(secondRoutes.length))
+  // T-300: /versions is the ninth route.
+  check('the tool and routes still wire up', secondTools.length === 1 && secondRoutes.length === 9, String(secondTools.length) + '/' + String(secondRoutes.length))
   check('activation spawns no git process', spawned.length === 0, JSON.stringify(spawned))
 }
 
@@ -511,7 +514,7 @@ check('teardown disposes the skill registration', skillDisposals.length === 1 &&
     thirdError = error
   }
   check('a host without the skills/systemPrompt services still activates', thirdError === null, thirdError && thirdError.stack)
-  check('the tool and routes still wire up without the guide services', thirdTools.length === 1 && thirdRoutes.length === 8, String(thirdTools.length) + '/' + String(thirdRoutes.length))
+  check('the tool and routes still wire up without the guide services', thirdTools.length === 1 && thirdRoutes.length === 9, String(thirdTools.length) + '/' + String(thirdRoutes.length))
   check(
     'both optional services are requested through inject',
     requested.indexOf('skills') >= 0 && requested.indexOf('systemPrompt') >= 0,
