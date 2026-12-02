@@ -1774,3 +1774,44 @@ export function resolveDecisionPolicy(globalEvents, projectEvents) {
   return events
 }
 
+/**
+ * T-298 — the VERSION store (release planning).
+ *
+ * Release planning is PROJECT working state and does NOT live in tasks.json: the
+ * board's top-level `version` already means the BOARD SCHEMA version, and
+ * normaliseBoard rebuilds every card from known keys, so an unknown field is
+ * silently dropped on the next write — a version ledger stored there would be
+ * lost. Versions therefore live in their own file,
+ * <project>/.agents/versions.json, which an older host never reads and never
+ * writes, so both directions stay compatible.
+ *
+ * NAMING RULE (the same trap the board hit): the file's top-level `version` is
+ * the FILE schema version, exactly like decisions.json / roles.json. One version
+ * record's number field is `number`, never `version`, so a single document
+ * never uses the word two ways.
+ */
+export const VERSIONS_FILENAME = 'versions.json'
+export const VERSIONS_VERSION = 1
+
+/**
+ * A planned release sells scope, a frozen one sells a cutoff commit, a released
+ * one records what shipped. T-296: no real git tag exists yet, so 'released' is
+ * a RECORD and the panel copy must say so instead of claiming a tag was made.
+ */
+export const VERSION_STATES = ['planned', 'frozen', 'released']
+
+/**
+ * A branch starts active and becomes merged. 'dev' is a BRANCH column on the
+ * page, never a version state — the page's "开发" column renders branches.
+ */
+export const BRANCH_STATES = ['active', 'merged']
+
+/**
+ * The ledger is working state, not a document: an oversized or corrupt file is
+ * refused on READ (never rewritten), and a mutation that would exceed a bound is
+ * refused on WRITE. There is no silent trimming — an unreadable version row must
+ * not disappear because someone saved the page.
+ */
+export const MAX_VERSIONS = 200
+export const MAX_VERSION_BRANCHES = 200
+export const MAX_VERSIONS_BYTES = 1024 * 1024
