@@ -353,17 +353,31 @@ function preparedForWrite(store, now) {
  * createIfAbsent, anything else means replaceIfVersion(version). A lost race is
  * reported as code 'stale' so the caller can re-read and retry instead of
  * overwriting a newer file.
+ *
+ * The BYTE cap is enforced here, on the exact text that would land: the read
+ * path refuses a file over MAX_VERSIONS_BYTES, so a write that produced one
+ * would make the ledger unreadable by the very host that wrote it. The count
+ * caps are already refused by preparedForWrite; this is the serialised size.
  */
 export async function writeVersionStore(io, options, store, version) {
   const prepared = preparedForWrite(store, nowOf(options))
   if (prepared.ok !== true) return prepared
+  const text = JSON.stringify(prepared.store, null, 2) + '\n'
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes > MAX_VERSIONS_BYTES) {
+    return failure(
+      'versions-too-large',
+      'refusing to write a versions store of ' + String(bytes) + ' bytes; the limit is ' + String(MAX_VERSIONS_BYTES),
+      { bytes: bytes, limit: MAX_VERSIONS_BYTES },
+    )
+  }
   try {
     const target = await io.fs.resolve(versionsPath(options.projectPath), { cwd: options.projectPath, signal: options.signal })
     const expected =
       version === null || version === undefined ? { kind: 'createIfAbsent' } : { kind: 'replaceIfVersion', version: version }
     const outcome = await io.fs.writeText(
       target,
-      JSON.stringify(prepared.store, null, 2) + '\n',
+      text,
       expected,
       options.signal,
       options.sandboxPolicy,

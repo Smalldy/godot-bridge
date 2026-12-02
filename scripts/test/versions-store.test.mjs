@@ -436,6 +436,90 @@ function secondProcess(primary) {
   )
 }
 
+// ── the WRITE path enforces the same 1 MB cap the READ path does ────────────
+//
+// The reviewer's reproduction: 200 versions with 200 task ids each is under
+// every COUNT cap but serialises to well over 1 MB. Committing it would make
+// the ledger unreadable by the very next read, so the write must refuse and
+// leave the previous bytes untouched.
+{
+  const fs = seed(storeText([versionRow('v0.1.0')], [], 1))
+  const before = fs.files.get(PATH).text
+  const refused = await updateVersions({ fs: fs }, options(), function (store) {
+    store.versions = Array.from({ length: MAX_VERSIONS }, function (_, index) {
+      const ids = []
+      for (let at = 0; at < 200; at += 1) {
+        ids.push('T' + String(at).padStart(3, '0') + '-' + String(index) + '-' + 'x'.repeat(40))
+      }
+      return versionRow('v' + String(index), { scopeTaskIds: ids })
+    })
+    return store
+  })
+  check(
+    'a write over MAX_VERSIONS_BYTES is refused',
+    refused.ok === false && refused.code === 'versions-too-large' && Number.isFinite(refused.bytes) && refused.bytes > MAX_VERSIONS_BYTES,
+    JSON.stringify({ ok: refused.ok, code: refused.code, bytes: refused.bytes }),
+  )
+  check('the refused oversized write leaves the file untouched', fs.files.get(PATH).text === before)
+  const stillReadable = await readVersionStore({ fs: fs }, options())
+  check(
+    'the file is still readable after the refused write',
+    stillReadable.ok === true && stillReadable.versions.length === 1 && stillReadable.versions[0].number === 'v0.1.0',
+    JSON.stringify({ ok: stillReadable.ok, code: stillReadable.code }),
+  )
+}
+
+// The same construction just UNDER the cap must still commit: the refusal
+// above must be a real boundary, not "any large store is refused".
+{
+  const storeFor = function (idLength) {
+    const ids = function () {
+      const out = []
+      for (let at = 0; at < 200; at += 1) out.push(String(at).padStart(idLength, '0'))
+      return out
+    }
+    return {
+      version: 1,
+      revision: 0,
+      versions: Array.from({ length: MAX_VERSIONS }, function (_, index) {
+        return versionRow('v' + String(index), { scopeTaskIds: ids() })
+      }),
+      branches: [],
+      updatedAt: NOW_ISO,
+    }
+  }
+  // Pretty-printing grows monotonically with the id length, so walk up to the
+  // LAST length whose serialised file still fits; that is the boundary case.
+  let fitting = null
+  for (let idLength = 2; idLength <= 64; idLength += 1) {
+    const normalised = normaliseVersionStore(storeFor(idLength), NOW)
+    const bytes = Buffer.byteLength(JSON.stringify(normalised.store, null, 2) + '\n', 'utf8')
+    if (bytes > MAX_VERSIONS_BYTES) break
+    fitting = { store: storeFor(idLength), bytes: bytes }
+  }
+  check(
+    'the boundary case really is just under the cap',
+    fitting !== null && MAX_VERSIONS_BYTES - fitting.bytes < 40001,
+    fitting === null ? 'no fitting store' : String(MAX_VERSIONS_BYTES - fitting.bytes) + ' bytes of headroom',
+  )
+  const fs = seed()
+  const written = await updateVersions({ fs: fs }, options(), function () {
+    return fitting.store
+  })
+  const storedBytes = Buffer.byteLength(fs.files.get(PATH).text, 'utf8')
+  check(
+    'a store just under MAX_VERSIONS_BYTES is accepted',
+    written.ok === true && storedBytes <= MAX_VERSIONS_BYTES && storedBytes === fitting.bytes,
+    JSON.stringify({ ok: written.ok, bytes: storedBytes, expected: fitting.bytes }),
+  )
+  const readBack = await readVersionStore({ fs: fs }, options())
+  check(
+    'the boundary store reads back in full',
+    readBack.ok === true && readBack.versions.length === MAX_VERSIONS && readBack.skipped.length === 0,
+    JSON.stringify({ ok: readBack.ok, code: readBack.code, versions: readBack.versions === undefined ? null : readBack.versions.length }),
+  )
+}
+
 // ── in-process serialise + revision monotonicity + ensureDir ────────────────
 {
   check('serialise is exported for the single write path', typeof serialise === 'function')
