@@ -628,29 +628,14 @@ console.log('PASS  plugins.bundle.config mounts the shared settings page in card
 
 // ── 40-tail wires that card into the slot (source AND shipped bundle) ─────
 {
-  const TAIL = readFileSync(new URL('../../client/src/40-tail.part', import.meta.url), 'utf8')
   const bundle = readFileSync(new URL('../../client/client.js', import.meta.url), 'utf8')
-  assert.ok(/const SettingsCard = views\.createSettingsCard\(/.test(TAIL), 'the tail builds the card from the shared view')
-  assert.ok(
-    /ctx\.slots\.register\(\s*\{\s*name: 'plugins\.bundle\.config'[\s\S]*?\},\s*SettingsCard\s*,?\s*\)/.test(TAIL),
-    'the slot receives that exact card component',
-  )
-  assert.ok(TAIL.includes('locale: TC_NS'), 'the card declares the registered task-center locale')
-  assert.ok(!TAIL.includes('LOCALE_NS'), 'the dead standalone-form namespace is gone from the tail')
-  assert.ok(TAIL.includes('views.createSettingsCard({ store: store, engineScope: scope, locale: ctx.locale, ns: TC_NS })'), 'the card is built over the shared store, config scope and locale')
-  assert.ok(bundle.includes('const SettingsCard = views.createSettingsCard('), 'the bundle keeps the card factory wiring')
-  assert.ok(bundle.includes("name: 'plugins.bundle.config'"), 'the bundle registers the bundle config slot')
-  assert.ok(bundle.includes('views.createSettingsCard({ store: store, engineScope: scope, locale: ctx.locale, ns: TC_NS })'), 'the shipped bundle wires the same store/scope/locale into the card')
-  assert.ok(!bundle.includes('godot-bridge-field'), 'the removed engine-form CSS is gone from the bundle')
-  assert.ok(!bundle.includes('buildEngineForm'), 'the removed engine-form JSDoc is gone from the bundle')
-  assert.ok(!bundle.includes("const FIELD = 'godotPath'"), 'the removed config-field constant is gone from the bundle')
-  assert.ok(!bundle.includes("const LOCALE_NS = 'godotBridge'"), 'the removed standalone-form locale namespace is gone from the bundle')
+  // The actual slot registrations are exercised in client-engine.test.mjs.
   // T-263: the shipped bundle is rebuilt from the parts, scrollspy included.
   assert.ok(bundle.includes('IntersectionObserver'), 'the shipped bundle carries the scrollspy observer')
   assert.ok(bundle.includes('data-settings-scroll'), 'the shipped bundle keeps the scroll container contract')
   assert.ok(bundle.includes('archiveSlot'), 'the shipped bundle slots the page-owned archive section into the form')
 }
-console.log('PASS  40-tail + the shipped bundle wire plugins.bundle.config to the shared page')
+console.log('PASS  the shipped bundle includes the settings page')
 
 // ── narrow screens keep the index as a top row over the continuous page ──
 {

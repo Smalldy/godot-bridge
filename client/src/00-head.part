@@ -24,17 +24,8 @@
  * `cordis.patch.yml` layer the `godot_set_engine_path` tool writes, so the
  * tool and the GUI agree and the new path applies without a restart.
  *
- * T-205: that config card no longer ships a lone engine-path field. Both it and
- * the task center's settings entry mount the SAME settings page (view module
- * settings-page.cjs): title + left theme rail + scrolling right column + a
- * save/cancel footer, with the engine-path section writing the config scope
- * above and the project themes writing the current task-center project.
- *
- * Version boundary: DSH 0.1.6–0.1.x declares these slots but has no
- * settings-form service, so the registration sits behind
- * `ctx.inject(['configForms'], ...)`: those runtimes keep their current
- * behaviour (no configuration card) instead of rendering a page whose engine
- * path could not save.
+ * The bundle card keeps the engine controls available when the task center is
+ * off. With the task center enabled it shares the panel's settings page.
  *
  * Conventions this file must keep (dsh-client-modules):
  *   - loaded as a classic script through window.__ModuleLoader__.load();
@@ -138,6 +129,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 			}
 		}
 
+		/* ENGINE_SETTINGS_MODULE */
 		const TC_DICT = {
 			zh: {
 				nav: 'GodotBridge 任务中心',
@@ -166,7 +158,6 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				newTask: '新建任务',
 				settings: '设置',
 				close: '关闭',
-				save: '保存',
 				cancel: '取消',
 				create: '创建',
 				update: '保存修改',
@@ -384,15 +375,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				settingsArchiveSweepMoved: '上次移出',
 				settingsArchiveCountUnknown: '未知',
 				invalidArchiveSetting: '归档设置超出允许范围（天数 1–3650，保留 0–2000，阈值 0.06–32 MB）',
-				settingsEngineLabel: 'Godot 可执行文件路径',
-				settingsEngineHint: '指向真实 Godot exe 的完整路径（不要用版本管理器 shim）。保存会写入本 profile 的 cordis.patch.yml 中 tool-godot-bridge 那一行并立即生效；该值按原样使用，请确认文件存在。',
-				settingsEngineSaving: '保存中…',
-				settingsEngineSaved: '已保存。新的 godot_* 调用将使用该路径。',
-				settingsEngineFailed: '本部署没有接受该值；已保存的路径未改变。',
-				settingsEngineReset: '恢复默认',
-				settingsEngineOverridden: '本 profile 已设置',
-				settingsEngineReadOnly: '本部署的设置为只读。',
-				settingsEngineUnavailable: '该插件当前未加载，暂时无法编辑它的配置。',
+				...engineCopy.zh,
 				settingsRetryGroup: '重试',
 				settingsMaxAttempts: '最大尝试次数',
 				settingsRetryHint: '一张卡连续失败多少次后进入阻塞。',
@@ -1053,7 +1036,6 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				newTask: 'New task',
 				settings: 'Settings',
 				close: 'Close',
-				save: 'Save',
 				cancel: 'Cancel',
 				create: 'Create',
 				update: 'Save changes',
@@ -1266,15 +1248,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				settingsArchiveSweepMoved: 'Moved last time',
 				settingsArchiveCountUnknown: 'unknown',
 				invalidArchiveSetting: 'An archive setting is out of range (days 1–3650, keep 0–2000, threshold 0.06–32 MB)',
-				settingsEngineLabel: 'Godot engine path',
-				settingsEngineHint: 'Full path to the real Godot executable (never a version-manager shim). Saving writes it to the tool-godot-bridge row of this profile’s cordis.patch.yml and it applies immediately; the path is used as typed, so make sure it exists.',
-				settingsEngineSaving: 'Saving…',
-				settingsEngineSaved: 'Saved. New godot_* calls use this path.',
-				settingsEngineFailed: 'The deployment did not accept this value; the stored path is unchanged.',
-				settingsEngineReset: 'Reset to default',
-				settingsEngineOverridden: 'Set in this profile',
-				settingsEngineReadOnly: 'This deployment stores settings read-only.',
-				settingsEngineUnavailable: 'This plugin is not loaded, so its configuration cannot be edited right now.',
+				...engineCopy.en,
 				settingsRetryGroup: 'Retries',
 				settingsMaxAttempts: 'Maximum attempts',
 				settingsRetryHint: 'How many consecutive failures block a card.',

@@ -24,17 +24,8 @@
  * `cordis.patch.yml` layer the `godot_set_engine_path` tool writes, so the
  * tool and the GUI agree and the new path applies without a restart.
  *
- * T-205: that config card no longer ships a lone engine-path field. Both it and
- * the task center's settings entry mount the SAME settings page (view module
- * settings-page.cjs): title + left theme rail + scrolling right column + a
- * save/cancel footer, with the engine-path section writing the config scope
- * above and the project themes writing the current task-center project.
- *
- * Version boundary: DSH 0.1.6–0.1.x declares these slots but has no
- * settings-form service, so the registration sits behind
- * `ctx.inject(['configForms'], ...)`: those runtimes keep their current
- * behaviour (no configuration card) instead of rendering a page whose engine
- * path could not save.
+ * The bundle card keeps the engine controls available when the task center is
+ * off. With the task center enabled it shares the panel's settings page.
  *
  * Conventions this file must keep (dsh-client-modules):
  *   - loaded as a classic script through window.__ModuleLoader__.load();
@@ -138,6 +129,312 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 			}
 		}
 
+		const engineConfig = {"version":"0.3.0","updateRepo":"Smalldy/godot-bridge"}
+const { createEngineSection, engineCopy, createTaskCenterSwitch } = (() => {
+const module = { exports: {} }
+// Shared by the stand-alone engine card and the task center settings page.
+const engineCopy = {
+	zh: {
+		save: '保存',
+		taskToggle: '启用任务中心',
+		taskToggleHint: '关闭前请先等待运行中的任务结束。关闭后保留任务记录，停止后台派发并隐藏任务面板。',
+		taskToggleFailed: '未能保存任务中心设置，请检查当前配置是否可写。',
+		settingsEngineLabel: 'Godot 可执行文件路径',
+		settingsUpdatesAllowed: '允许手动检查更新',
+		settingsCheckUpdate: '检查更新',
+		settingsUpdateChecking: '正在检查…',
+		settingsUpdateCurrent: '已是最新版本',
+		settingsUpdateUnreachable: '无法连接更新服务，请检查网络后重试。',
+		settingsUpdateTimeout: '检查更新超时，请稍后重试。',
+		settingsUpdateUnavailable: '更新服务暂时不可用，请稍后重试。',
+		settingsUpdateInvalid: '无法识别版本信息，请稍后重试。',
+		settingsUpdateAvailable: '有新版本',
+		settingsEngineHint: '指向真实 Godot exe 的完整路径（不要用版本管理器 shim）。保存会写入本 profile 的 cordis.patch.yml 中 tool-godot-bridge 那一行并立即生效；该值按原样使用，请确认文件存在。',
+		settingsEngineSaving: '保存中…',
+		settingsEngineSaved: '已保存。新的 godot_* 调用将使用该路径。',
+		settingsEngineFailed: '本部署没有接受该值；已保存的路径未改变。',
+		settingsEngineReset: '恢复默认',
+		settingsEngineOverridden: '本 profile 已设置',
+		settingsEngineReadOnly: '本部署的设置为只读。',
+		settingsEngineUnavailable: '该插件当前未加载，暂时无法编辑它的配置。',
+	},
+	en: {
+		save: 'Save',
+		taskToggle: 'Enable Task Center',
+		taskToggleHint: 'Let running tasks finish before switching off. Disabling Task Center keeps task records, stops dispatch and hides the panel.',
+		taskToggleFailed: 'Could not save the Task Center setting. Check that this profile is writable.',
+		settingsEngineLabel: 'Godot engine path',
+		settingsUpdatesAllowed: 'Allow manual update checks',
+		settingsCheckUpdate: 'Check for updates',
+		settingsUpdateChecking: 'Checking…',
+		settingsUpdateCurrent: 'Up to date',
+		settingsUpdateUnreachable: 'Could not reach the update service. Check your connection and try again.',
+		settingsUpdateTimeout: 'The update check timed out. Try again later.',
+		settingsUpdateUnavailable: 'The update service is unavailable. Try again later.',
+		settingsUpdateInvalid: 'Could not read the version information. Try again later.',
+		settingsUpdateAvailable: 'New version',
+		settingsEngineHint: 'Full path to the real Godot executable (never a version-manager shim). Saving writes it to the tool-godot-bridge row of this profile’s cordis.patch.yml and it applies immediately; the path is used as typed, so make sure it exists.',
+		settingsEngineSaving: 'Saving…',
+		settingsEngineSaved: 'Saved. New godot_* calls use this path.',
+		settingsEngineFailed: 'The deployment did not accept this value; the stored path is unchanged.',
+		settingsEngineReset: 'Reset to default',
+		settingsEngineOverridden: 'Set in this profile',
+		settingsEngineReadOnly: 'This deployment stores settings read-only.',
+		settingsEngineUnavailable: 'This plugin is not loaded, so its configuration cannot be edited right now.',
+	},
+}
+
+function createEngineSection(deps) {
+	const { React, h } = deps
+	const ENGINE_FIELD = 'godotPath'
+	/** The host's plain text for the value a config scope projects. */
+	function textOf(value) {
+		return typeof value === 'string' ? value : ''
+	}
+
+	/**
+	 * The engine-path section: the same config scope the plugin settings card
+	 * has always edited, rendered in the page instead of in the card's own form.
+	 */
+	function EngineSection(props) {
+		const t = props.t
+		const scope = props.scope === undefined ? null : props.scope
+		const inputId = typeof props.inputId === 'string' && props.inputId !== '' ? props.inputId : 'godot-bridge-engine-path'
+		const input = React.useRef(null)
+		const [busy, setBusy] = React.useState(false)
+		const [update, setUpdate] = React.useState(null)
+		const [dirty, setDirty] = React.useState(false)
+		const [outcome, setOutcome] = React.useState(null)
+		const [seenRevision, setSeenRevision] = React.useState(undefined)
+		// A save's own answer must survive the revision bump it causes: the host
+		// folds the new value in (moving revision) before this component reads
+		// the accepted flag back.
+		const keepOutcome = React.useRef(false)
+		const subscribe = React.useMemo(
+			function () {
+				return function (listener) {
+					if (scope === null || typeof scope.subscribe !== 'function') return function () {}
+					return scope.subscribe(listener)
+				}
+			},
+			[scope],
+		)
+		const read = React.useMemo(
+			function () {
+				return function () {
+					return scope === null || typeof scope.getSnapshot !== 'function' ? null : scope.getSnapshot()
+				}
+			},
+			[scope],
+		)
+		const state = React.useSyncExternalStore(subscribe, read, read)
+
+		if (scope === null || scope === undefined) {
+			return h('p', { className: 'gbt-settingsnote', 'data-settings-engine': 'unavailable', role: 'status' }, t('settingsEngineUnavailable'))
+		}
+		if (state === undefined || state === null || state.status === 'unavailable') {
+			return h('p', { className: 'gbt-settingsnote', 'data-settings-engine': 'unavailable', role: 'status' }, t('settingsEngineUnavailable'))
+		}
+		// The settings document has not arrived yet; showing "unavailable" here
+		// would be a lie, and the section fills in on its own.
+		if (state.status !== 'ready') return null
+
+		const revision = state.revision
+		// A host revision means the document moved under us: the staged draft is
+		// stale, so the next render starts from the stored value again.
+		if (seenRevision !== revision) {
+			setSeenRevision(revision)
+			setDirty(false)
+			if (keepOutcome.current) keepOutcome.current = false
+			else setOutcome(null)
+		}
+
+		const updatesOff = state.value?.updateNotice === 'off'
+		const checking = update?.label === 'settingsUpdateChecking'
+		async function checkVersion() {
+			if (updatesOff || checking) return
+			setUpdate({ label: 'settingsUpdateChecking' })
+			const controller = new AbortController()
+			const timer = setTimeout(() => controller.abort(), 5000)
+			try {
+				const response = await fetch('https://raw.githubusercontent.com/' + deps.updateRepo + '/main/package.json', {
+					signal: controller.signal, credentials: 'omit', cache: 'no-store',
+				})
+				if (!response.ok) return setUpdate({ label: 'settingsUpdateUnavailable' })
+				const latest = (await response.json())?.version
+				const valid = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value) && value.split('.').every(n => Number.isSafeInteger(Number(n)))
+				if (!valid(latest) || !valid(deps.version)) return setUpdate({ label: 'settingsUpdateInvalid' })
+				const installed = deps.version.split('.').map(Number)
+				const delta = latest.split('.').map((part, i) => Number(part) - installed[i]).find(n => n !== 0)
+				setUpdate(delta > 0 ? { label: 'settingsUpdateAvailable', latest } : { label: 'settingsUpdateCurrent' })
+			} catch (error) {
+				if (controller.signal.aborted) setUpdate({ label: 'settingsUpdateTimeout' })
+				else if (error instanceof SyntaxError) setUpdate({ label: 'settingsUpdateInvalid' })
+				else setUpdate({ label: 'settingsUpdateUnreachable' })
+			} finally {
+				clearTimeout(timer)
+			}
+		}
+
+		const projected = state.value === undefined || state.value === null ? undefined : state.value[ENGINE_FIELD]
+		const value = textOf(projected)
+		const overridden = state.user !== undefined && state.user !== null && Object.hasOwn(state.user, ENGINE_FIELD)
+		const writable = state.writable === true
+
+		/** Queue one field write and report whether the host accepted it. */
+		function commit(write) {
+			setBusy(true)
+			setOutcome(null)
+			return Promise.resolve()
+				.then(function () {
+					return write()
+				})
+				.then(
+					function (accepted) {
+						const ok = accepted === true
+						if (ok) keepOutcome.current = true
+						setBusy(false)
+						setOutcome(ok ? 'saved' : 'failed')
+						return ok
+					},
+					function () {
+						setBusy(false)
+						setOutcome('failed')
+						return false
+					},
+				)
+		}
+
+		/** Store what the input holds; an empty draft clears the profile override. */
+		function save() {
+			const node = input.current
+			const next = node === null || node === undefined ? '' : String(node.value === undefined || node.value === null ? '' : node.value)
+			if (next === '') return commit(function () { return scope.unset(ENGINE_FIELD) })
+			return commit(function () { return scope.set(ENGINE_FIELD, next) })
+		}
+
+		return h(
+			'div',
+			{ 'data-settings-engine': 'ready', 'data-settings-engine-overridden': overridden ? 'true' : 'false' },
+			h('div', { className: 'gbt-settingsinline' },
+				h('label', null, h('input', {
+					type: 'checkbox', checked: !updatesOff, disabled: busy || dirty || !writable || checking,
+					'data-update-enabled': 'true',
+					onChange: function (event) {
+						const mode = event.target.checked ? 'manual' : 'off'
+						setUpdate(null)
+						return commit(() => scope.set('updateNotice', mode))
+					},
+				}), t('settingsUpdatesAllowed')),
+				h('button', { type: 'button', className: 'gbt-btn', 'data-update-check': 'true', disabled: updatesOff || busy || checking, onClick: checkVersion }, t('settingsCheckUpdate')),
+				updatesOff || !update ? null : h('span', { role: 'status' },
+					t(update.label) + (update.latest ? ' ' + update.latest : '')),
+			),
+			writable ? null : h('p', { className: 'gbt-settingsnote', role: 'status' }, t('settingsEngineReadOnly')),
+			h(
+				'div',
+				{ className: 'gbt-field' },
+				h(
+					'div',
+					{ className: 'gbt-settingsinline', style: { justifyContent: 'space-between' } },
+					h('label', { htmlFor: inputId }, t('settingsEngineLabel')),
+					overridden ? h('span', { className: 'gbt-chip' }, t('settingsEngineOverridden')) : null,
+				),
+				h('input', {
+					id: inputId,
+					className: 'gbt-input',
+					key: 'revision-' + String(revision),
+					ref: input,
+					type: 'text',
+					defaultValue: value,
+					disabled: !writable || busy,
+					spellCheck: false,
+					autoComplete: 'off',
+					'data-settings-engine-input': 'true',
+					onInput: function () {
+						setDirty(true)
+						setOutcome(null)
+					},
+				}),
+				h('p', { className: 'gbt-settingsnote' }, t('settingsEngineHint')),
+			),
+			h(
+				'div',
+				{ className: 'gbt-settingsinline' },
+				h(
+					'button',
+					{
+						type: 'button',
+						className: 'gbt-btn',
+						'data-variant': 'primary',
+						'data-settings-engine-save': 'true',
+						disabled: !writable || busy || !dirty,
+						onClick: save,
+					},
+					busy ? t('settingsEngineSaving') : t('save'),
+				),
+				overridden
+					? h(
+							'button',
+							{
+								type: 'button',
+								className: 'gbt-btn',
+								'data-settings-engine-reset': 'true',
+								disabled: !writable || busy,
+								onClick: function () {
+									return commit(function () { return scope.unset(ENGINE_FIELD) })
+								},
+							},
+							t('settingsEngineReset'),
+						)
+					: null,
+				outcome === null
+					? null
+					: h(
+							'p',
+							{ className: 'gbt-settingsnote', 'data-settings-engine-status': outcome, role: 'status' },
+							outcome === 'saved' ? t('settingsEngineSaved') : t('settingsEngineFailed'),
+						),
+			),
+		)
+	}
+
+	return EngineSection
+}
+
+function createTaskCenterSwitch(React, h) {
+	return function TaskCenterSwitch({ scope, t }) {
+		const [saving, setSaving] = React.useState(false)
+		const [failed, setFailed] = React.useState(false)
+		const subscribe = React.useCallback(listener => scope.subscribe(listener), [scope])
+		const state = React.useSyncExternalStore(subscribe, () => scope.getSnapshot())
+		if (state.status !== 'ready') return null
+		async function change(event) {
+			const checked = event.target.checked
+			setSaving(true)
+			try {
+				setFailed((await scope.set('taskCenterEnabled', checked)) !== true)
+			} catch {
+				setFailed(true)
+			} finally {
+				setSaving(false)
+			}
+		}
+		return h('div', { style: { marginBottom: '1em' } },
+			h('label', null, h('input', {
+				type: 'checkbox', checked: state.value?.taskCenterEnabled !== false,
+				disabled: saving || !state.writable, onChange: change,
+			}), ' ', t('taskToggle')),
+			h('p', null, t('taskToggleHint')),
+			failed && h('p', { role: 'alert' }, t('taskToggleFailed')),
+		)
+	}
+}
+
+module.exports = { createEngineSection, createTaskCenterSwitch, engineCopy }
+
+return module.exports
+})()
 		const TC_DICT = {
 			zh: {
 				nav: 'GodotBridge 任务中心',
@@ -166,7 +463,6 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				newTask: '新建任务',
 				settings: '设置',
 				close: '关闭',
-				save: '保存',
 				cancel: '取消',
 				create: '创建',
 				update: '保存修改',
@@ -384,15 +680,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				settingsArchiveSweepMoved: '上次移出',
 				settingsArchiveCountUnknown: '未知',
 				invalidArchiveSetting: '归档设置超出允许范围（天数 1–3650，保留 0–2000，阈值 0.06–32 MB）',
-				settingsEngineLabel: 'Godot 可执行文件路径',
-				settingsEngineHint: '指向真实 Godot exe 的完整路径（不要用版本管理器 shim）。保存会写入本 profile 的 cordis.patch.yml 中 tool-godot-bridge 那一行并立即生效；该值按原样使用，请确认文件存在。',
-				settingsEngineSaving: '保存中…',
-				settingsEngineSaved: '已保存。新的 godot_* 调用将使用该路径。',
-				settingsEngineFailed: '本部署没有接受该值；已保存的路径未改变。',
-				settingsEngineReset: '恢复默认',
-				settingsEngineOverridden: '本 profile 已设置',
-				settingsEngineReadOnly: '本部署的设置为只读。',
-				settingsEngineUnavailable: '该插件当前未加载，暂时无法编辑它的配置。',
+				...engineCopy.zh,
 				settingsRetryGroup: '重试',
 				settingsMaxAttempts: '最大尝试次数',
 				settingsRetryHint: '一张卡连续失败多少次后进入阻塞。',
@@ -1053,7 +1341,6 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				newTask: 'New task',
 				settings: 'Settings',
 				close: 'Close',
-				save: 'Save',
 				cancel: 'Cancel',
 				create: 'Create',
 				update: 'Save changes',
@@ -1266,15 +1553,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 				settingsArchiveSweepMoved: 'Moved last time',
 				settingsArchiveCountUnknown: 'unknown',
 				invalidArchiveSetting: 'An archive setting is out of range (days 1–3650, keep 0–2000, threshold 0.06–32 MB)',
-				settingsEngineLabel: 'Godot engine path',
-				settingsEngineHint: 'Full path to the real Godot executable (never a version-manager shim). Saving writes it to the tool-godot-bridge row of this profile’s cordis.patch.yml and it applies immediately; the path is used as typed, so make sure it exists.',
-				settingsEngineSaving: 'Saving…',
-				settingsEngineSaved: 'Saved. New godot_* calls use this path.',
-				settingsEngineFailed: 'The deployment did not accept this value; the stored path is unchanged.',
-				settingsEngineReset: 'Reset to default',
-				settingsEngineOverridden: 'Set in this profile',
-				settingsEngineReadOnly: 'This deployment stores settings read-only.',
-				settingsEngineUnavailable: 'This plugin is not loaded, so its configuration cannot be edited right now.',
+				...engineCopy.en,
 				settingsRetryGroup: 'Retries',
 				settingsMaxAttempts: 'Maximum attempts',
 				settingsRetryHint: 'How many consecutive failures block a card.',
@@ -11492,8 +11771,7 @@ function createSettingsForm(deps) {
 	const h = deps.h
 	const store = deps.store
 
-	/** The config field the engine-path section edits, as the host Config declares it. */
-	const ENGINE_FIELD = 'godotPath'
+	const EngineSection = deps.createEngineSection(deps)
 
 	// T-273: the same three modes schema.mjs DECISION_MODES declares. The drift
 	// test compares this list with the server export; the mode select renders it
@@ -11638,176 +11916,6 @@ function createSettingsForm(deps) {
 		if (scope === 'project') return rowCopy(rowOf(policy, 'global', key))
 		const defaults = policy !== null && policy !== undefined && policy.defaults !== undefined && policy.defaults !== null ? policy.defaults[key] : null
 		return defaults === undefined || defaults === null ? rowCopy(rowOf(policy, 'global', key)) : rowCopy(defaults)
-	}
-
-	/** The host's plain text for the value a config scope projects. */
-	function textOf(value) {
-		return typeof value === 'string' ? value : ''
-	}
-
-	/**
-	 * The engine-path section: the same config scope the plugin settings card
-	 * has always edited, rendered in the page instead of in the card's own form.
-	 */
-	function EngineSection(props) {
-		const t = props.t
-		const scope = props.scope === undefined ? null : props.scope
-		const inputId = typeof props.inputId === 'string' && props.inputId !== '' ? props.inputId : 'godot-bridge-engine-path'
-		const input = React.useRef(null)
-		const [busy, setBusy] = React.useState(false)
-		const [dirty, setDirty] = React.useState(false)
-		const [outcome, setOutcome] = React.useState(null)
-		const [seenRevision, setSeenRevision] = React.useState(undefined)
-		// A save's own answer must survive the revision bump it causes: the host
-		// folds the new value in (moving revision) before this component reads
-		// the accepted flag back.
-		const keepOutcome = React.useRef(false)
-		const subscribe = React.useMemo(
-			function () {
-				return function (listener) {
-					if (scope === null || typeof scope.subscribe !== 'function') return function () {}
-					return scope.subscribe(listener)
-				}
-			},
-			[scope],
-		)
-		const read = React.useMemo(
-			function () {
-				return function () {
-					return scope === null || typeof scope.getSnapshot !== 'function' ? null : scope.getSnapshot()
-				}
-			},
-			[scope],
-		)
-		const state = React.useSyncExternalStore(subscribe, read, read)
-
-		if (scope === null || scope === undefined) {
-			return h('p', { className: 'gbt-settingsnote', 'data-settings-engine': 'unavailable', role: 'status' }, t('settingsEngineUnavailable'))
-		}
-		if (state === undefined || state === null || state.status === 'unavailable') {
-			return h('p', { className: 'gbt-settingsnote', 'data-settings-engine': 'unavailable', role: 'status' }, t('settingsEngineUnavailable'))
-		}
-		// The settings document has not arrived yet; showing "unavailable" here
-		// would be a lie, and the section fills in on its own.
-		if (state.status !== 'ready') return null
-
-		const revision = state.revision
-		// A host revision means the document moved under us: the staged draft is
-		// stale, so the next render starts from the stored value again.
-		if (seenRevision !== revision) {
-			setSeenRevision(revision)
-			setDirty(false)
-			if (keepOutcome.current) keepOutcome.current = false
-			else setOutcome(null)
-		}
-
-		const projected = state.value === undefined || state.value === null ? undefined : state.value[ENGINE_FIELD]
-		const value = textOf(projected)
-		const overridden = state.user !== undefined && state.user !== null && Object.hasOwn(state.user, ENGINE_FIELD)
-		const writable = state.writable === true
-
-		/** Queue one field write and report whether the host accepted it. */
-		function commit(write) {
-			setBusy(true)
-			setOutcome(null)
-			return Promise.resolve()
-				.then(function () {
-					return write()
-				})
-				.then(
-					function (accepted) {
-						const ok = accepted === true
-						if (ok) keepOutcome.current = true
-						setBusy(false)
-						setOutcome(ok ? 'saved' : 'failed')
-						return ok
-					},
-					function () {
-						setBusy(false)
-						setOutcome('failed')
-						return false
-					},
-				)
-		}
-
-		/** Store what the input holds; an empty draft clears the profile override. */
-		function save() {
-			const node = input.current
-			const next = node === null || node === undefined ? '' : String(node.value === undefined || node.value === null ? '' : node.value)
-			if (next === '') return commit(function () { return scope.unset(ENGINE_FIELD) })
-			return commit(function () { return scope.set(ENGINE_FIELD, next) })
-		}
-
-		return h(
-			'div',
-			{ 'data-settings-engine': 'ready', 'data-settings-engine-overridden': overridden ? 'true' : 'false' },
-			writable ? null : h('p', { className: 'gbt-settingsnote', role: 'status' }, t('settingsEngineReadOnly')),
-			h(
-				'div',
-				{ className: 'gbt-field' },
-				h(
-					'div',
-					{ className: 'gbt-settingsinline', style: { justifyContent: 'space-between' } },
-					h('label', { htmlFor: inputId }, t('settingsEngineLabel')),
-					overridden ? h('span', { className: 'gbt-chip' }, t('settingsEngineOverridden')) : null,
-				),
-				h('input', {
-					id: inputId,
-					className: 'gbt-input',
-					key: 'revision-' + String(revision),
-					ref: input,
-					type: 'text',
-					defaultValue: value,
-					disabled: !writable || busy,
-					spellCheck: false,
-					autoComplete: 'off',
-					'data-settings-engine-input': 'true',
-					onInput: function () {
-						setDirty(true)
-						setOutcome(null)
-					},
-				}),
-				h('p', { className: 'gbt-settingsnote' }, t('settingsEngineHint')),
-			),
-			h(
-				'div',
-				{ className: 'gbt-settingsinline' },
-				h(
-					'button',
-					{
-						type: 'button',
-						className: 'gbt-btn',
-						'data-variant': 'primary',
-						'data-settings-engine-save': 'true',
-						disabled: !writable || busy || !dirty,
-						onClick: save,
-					},
-					busy ? t('settingsEngineSaving') : t('save'),
-				),
-				overridden
-					? h(
-							'button',
-							{
-								type: 'button',
-								className: 'gbt-btn',
-								'data-settings-engine-reset': 'true',
-								disabled: !writable || busy,
-								onClick: function () {
-									return commit(function () { return scope.unset(ENGINE_FIELD) })
-								},
-							},
-							t('settingsEngineReset'),
-						)
-					: null,
-				outcome === null
-					? null
-					: h(
-							'p',
-							{ className: 'gbt-settingsnote', 'data-settings-engine-status': outcome, role: 'status' },
-							outcome === 'saved' ? t('settingsEngineSaved') : t('settingsEngineFailed'),
-						),
-			),
-		)
 	}
 
 	function SettingsForm(props) {
@@ -12371,6 +12479,8 @@ module.exports = { createSettingsForm }
 				})(module, module.exports)
 				const factory = module.exports.createSettingsForm
 				return factory({
+					createEngineSection,
+					...engineConfig,
 					React: React,
 					h: h,
 					store: store,
@@ -16310,144 +16420,154 @@ module.exports = { createDecisionOverlay }
 			return { TaskCenter: TaskCenter, Glyph: Glyph, SettingsPage: SettingsPage, createSettingsCard: createSettingsCard, DecisionOverlay: DecisionOverlay }
 		}
 
-		// T-205: the plugin settings card and the task center's settings entry both
-		// mount the SAME page (the SettingsPage view). The card only supplies what
-		// the page needs: the shared task store (the CURRENT project, never a
-		// last-active fallback), the engine path's config scope and the browser
-		// theme preference. The page, its theme rail and its footer live in
-		// client/src/views/settings-page.cjs.
+		const TaskCenterSwitch = createTaskCenterSwitch(React, h)
+		const EngineSection = createEngineSection({ React, h, ...engineConfig })
+
+		function mount(ctx, scope, tasks, enabled) {
+			const t = ctx.locale.bind(TC_NS)
+			const store = enabled ? createTaskStore(t) : null
+			const views = enabled ? createTaskCenterViews(ctx, store) : null
+			const SettingsCard = enabled
+				? views.createSettingsCard({ store, engineScope: scope, locale: ctx.locale, ns: TC_NS })
+				: () => h(EngineSection, { t, scope })
+			ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
+				{ name: 'plugins.bundle.config', key: 'godot-bridge', locale: TC_NS },
+				props => h('div', null, h(TaskCenterSwitch, { scope: tasks, t }), h(SettingsCard, props)),
+			))
+			if (!enabled) return
+			// T-209: the native right-sidebar agent tab. The sidebar services are
+			// OPTIONAL: a shell without them never runs this callback, the
+			// card/detail entry stays hidden (the module handle reports
+			// unavailable), and a host that rejects the registration must not take
+			// the panel down with it.
+			// T-212: the same sidebar injection also waits for uiWorkspace, the
+			// service the tab body asks to switch the main view to the subagent's
+			// conversation. The tab module treats it as optional too: a mount
+			// without it still renders the overview and simply omits the action.
+			ctx.effect(() => ctx.locale.register(AGENT_TAB_NS, AGENT_TAB_COPY), 'godot-bridge: agent tab copy')
+			ctx.inject(['sidebarRight', 'sidebarRightTabs', 'uiWorkspace'], (scoped) => {
+				const tab = createAgentSidebarView({
+					React: React,
+					h: h,
+					tcAgentTreeOf: tcAgentTreeOf,
+					tcPhaseLabel: tcPhaseLabel,
+					tcAgo: tcAgo,
+					tcAgentStatusKey: tcAgentStatusKey,
+				})
+				return tab.mount(scoped, {
+					slots: ctx.slots,
+					store: store,
+					locale: ctx.locale,
+					ns: AGENT_TAB_NS,
+					taskNs: TC_NS,
+					// Explicit even though the module can read the scope: this is the
+					// service the overview's "open subagent conversation" action uses.
+					uiWorkspace: scoped === null || scoped === undefined ? null : scoped.uiWorkspace,
+				})
+			})
+			ctx.effect(() => {
+				const style = document.createElement('style')
+				style.setAttribute('data-plugin', 'godot-bridge')
+				style.setAttribute('data-plugin-css', 'godot-bridge/task-center.css')
+				style.textContent = TC_CSS + AGENT_TAB_CSS
+				document.head.appendChild(style)
+				return () => {
+					style.remove()
+				}
+			}, 'godot-bridge: task center styles')
+			ctx.effect(() => {
+				// T-99: when the Host switches the session it shows, follow it at once
+				// instead of waiting for the next poll. A shell without the service
+				// simply never fires this; the poll still picks the session up.
+				ctx.inject(['uiWorkspace'], (scoped) => {
+					const workspace = scoped === null || scoped === undefined ? null : scoped.uiWorkspace
+					const selection = workspace === null || workspace === undefined ? null : workspace.selection
+					if (selection === null || selection === undefined || typeof selection.subscribe !== 'function') return
+					let seen = tcSessionIdInfo().id
+					ctx.effect(
+						() =>
+							selection.subscribe(() => {
+								const next = tcSessionIdInfo().id
+								if (next === seen) return
+								seen = next
+								void store.load()
+							}),
+						'godot-bridge: follow the host session',
+					)
+				})
+				const dropGlyph = ctx.slots.inject('sidebar.panellist', () =>
+					ctx.slots.register(
+						{
+							name: 'sidebar.panellist',
+							id: 'task-center',
+							order: 30,
+							label: () => ctx.locale.bind(TC_NS)('nav'),
+							locale: TC_NS,
+						},
+						views.Glyph,
+					),
+				)
+				const dropPanel = ctx.slots.inject('main', () =>
+					ctx.slots.register({ name: 'main', key: 'task-center', locale: TC_NS }, views.TaskCenter),
+				)
+				// T-208: the conversation-page entry. 'shell.overlay' is a LIST slot
+				// (the usage overlay already occupies it), so this is a separate
+				// registration with its own id; order 120 sits after that plugin's
+				// 100 instead of colliding with it. The chip renders nothing while
+				// no decision is pending.
+				const dropOverlay = ctx.slots.inject('shell.overlay', () =>
+					ctx.slots.register(
+						{
+							name: 'shell.overlay',
+							id: 'godot-bridge-decisions',
+							order: 120,
+							locale: TC_NS,
+						},
+						views.DecisionOverlay,
+					),
+				)
+				return () => {
+					dropGlyph()
+					dropPanel()
+					dropOverlay()
+				}
+			}, 'godot-bridge: task center panel')
+		}
 
 		return {
-			/** Cordis services this browser half needs; slots is mandatory here. */
 			inject: ['slots', 'locale'],
 			apply(ctx) {
-				// T-99: the session resolver asks this context for the Host's own
-				// services (uiWorkspace / uiSession) at request time.
 				tcHostContext = ctx
-				// T-205: ONE store and ONE views instance per activation. The panel
-				// and the plugin card therefore read and write the same project and
-				// the same settings; neither resolves a project of its own.
-				const store = createTaskStore(ctx.locale.bind(TC_NS))
-				const views = createTaskCenterViews(ctx, store)
-				// The panel and the shared settings page (including the bundle card)
-				// speak the task center namespace. Register it before the card slot is
-				// offered so the slot's declared locale always resolves. The agent tab
-				// below ships its own small namespace next to its component.
-				ctx.effect(
-					() => ctx.locale.register(TC_NS, TC_DICT),
-					'godot-bridge: task center dictionaries',
-				)
-				// The card opens on the engine path its bundle has always configured;
-				// the other themes are one click away in the same page.
-				ctx.inject(['configForms'], (forms) => {
+				ctx.effect(() => ctx.locale.register(TC_NS, TC_DICT), 'godot-bridge: settings copy')
+				ctx.inject(['configForms'], forms => {
 					const scope = forms.configForms.get(ENTRY_NS)
-					// T-205: one component for both entry points — the bundle card is
-					// the settings page in card mode, over the same store and scope.
-					const SettingsCard = views.createSettingsCard({ store: store, engineScope: scope, locale: ctx.locale, ns: TC_NS })
-					ctx.slots.inject('plugins.bundle.config', () =>
-						ctx.slots.register(
-							{ name: 'plugins.bundle.config', key: 'godot-bridge', locale: TC_NS },
-							SettingsCard,
-						),
-					)
-				})
-				// T-209: the native right-sidebar agent tab. The sidebar services are
-				// OPTIONAL: a shell without them never runs this callback, the
-				// card/detail entry stays hidden (the module handle reports
-				// unavailable), and a host that rejects the registration must not take
-				// the panel down with it.
-				// T-212: the same sidebar injection also waits for uiWorkspace, the
-				// service the tab body asks to switch the main view to the subagent's
-				// conversation. The tab module treats it as optional too: a mount
-				// without it still renders the overview and simply omits the action.
-				ctx.effect(() => ctx.locale.register(AGENT_TAB_NS, AGENT_TAB_COPY), 'godot-bridge: agent tab copy')
-				ctx.inject(['sidebarRight', 'sidebarRightTabs', 'uiWorkspace'], (scoped) => {
-					const tab = createAgentSidebarView({
-						React: React,
-						h: h,
-						tcAgentTreeOf: tcAgentTreeOf,
-						tcPhaseLabel: tcPhaseLabel,
-						tcAgo: tcAgo,
-						tcAgentStatusKey: tcAgentStatusKey,
-					})
-					return tab.mount(scoped, {
-						slots: ctx.slots,
-						store: store,
-						locale: ctx.locale,
-						ns: AGENT_TAB_NS,
-						taskNs: TC_NS,
-						// Explicit even though the module can read the scope: this is the
-						// service the overview's "open subagent conversation" action uses.
-						uiWorkspace: scoped === null || scoped === undefined ? null : scoped.uiWorkspace,
-					})
-				})
-				ctx.effect(() => {
-					const style = document.createElement('style')
-					style.setAttribute('data-plugin', 'godot-bridge')
-					style.setAttribute('data-plugin-css', 'godot-bridge/task-center.css')
-					style.textContent = TC_CSS + AGENT_TAB_CSS
-					document.head.appendChild(style)
-					return () => {
-						style.remove()
+					const tasks = forms.configForms.get('task-center')
+					// Wait for the settings mirror before creating a store or starting a poll.
+					let mounted, child, closed = false
+					let pending = Promise.resolve()
+					async function sync() {
+						const state = tasks.getSnapshot()
+						if (closed || state.status === 'loading') return
+						const enabled = state.value?.taskCenterEnabled !== false
+						if (mounted === enabled) return
+						if (child) await child.dispose()
+						if (closed) return
+						child = forms.plugin({
+							inject: ['slots', 'locale', 'configForms'],
+							apply: scoped => mount(scoped, scope, tasks, enabled),
+						})
+						mounted = enabled
 					}
-				}, 'godot-bridge: task center styles')
-				ctx.effect(() => {
-					// T-99: when the Host switches the session it shows, follow it at once
-					// instead of waiting for the next poll. A shell without the service
-					// simply never fires this; the poll still picks the session up.
-					ctx.inject(['uiWorkspace'], (scoped) => {
-						const workspace = scoped === null || scoped === undefined ? null : scoped.uiWorkspace
-						const selection = workspace === null || workspace === undefined ? null : workspace.selection
-						if (selection === null || selection === undefined || typeof selection.subscribe !== 'function') return
-						let seen = tcSessionIdInfo().id
-						ctx.effect(
-							() =>
-								selection.subscribe(() => {
-									const next = tcSessionIdInfo().id
-									if (next === seen) return
-									seen = next
-									void store.load()
-								}),
-							'godot-bridge: follow the host session',
-						)
-					})
-					const dropGlyph = ctx.slots.inject('sidebar.panellist', () =>
-						ctx.slots.register(
-							{
-								name: 'sidebar.panellist',
-								id: 'task-center',
-								order: 30,
-								label: () => ctx.locale.bind(TC_NS)('nav'),
-								locale: TC_NS,
-							},
-							views.Glyph,
-						),
-					)
-					const dropPanel = ctx.slots.inject('main', () =>
-						ctx.slots.register({ name: 'main', key: 'task-center', locale: TC_NS }, views.TaskCenter),
-					)
-					// T-208: the conversation-page entry. 'shell.overlay' is a LIST slot
-					// (the usage overlay already occupies it), so this is a separate
-					// registration with its own id; order 120 sits after that plugin's
-					// 100 instead of colliding with it. The chip renders nothing while
-					// no decision is pending.
-					const dropOverlay = ctx.slots.inject('shell.overlay', () =>
-						ctx.slots.register(
-							{
-								name: 'shell.overlay',
-								id: 'godot-bridge-decisions',
-								order: 120,
-								locale: TC_NS,
-							},
-							views.DecisionOverlay,
-						),
-					)
-					return () => {
-						dropGlyph()
-						dropPanel()
-						dropOverlay()
+					function refresh() {
+						pending = pending.then(sync).catch(error => console.error('godot-bridge settings', error))
+						return pending
 					}
-				}, 'godot-bridge: task center panel')
+					forms.effect(() => {
+						const off = tasks.subscribe(refresh)
+						void refresh()
+						return () => { closed = true; off() }
+					}, 'godot-bridge: follow task center setting')
+				})
 			},
 		}
 	},

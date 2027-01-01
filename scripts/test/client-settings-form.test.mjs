@@ -10,6 +10,7 @@
 // edit cannot leak into the next.
 
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import {
@@ -22,9 +23,10 @@ import {
 } from '../../plugin/task-center/schema.mjs'
 
 const require = createRequire(import.meta.url)
+const { createEngineSection, engineCopy } = require('../../client/src/views/engine-settings.cjs')
 const { createSettingsForm } = require('../../client/src/views/settings-form.cjs')
 
-const HEAD = readFileSync(new URL('../../client/src/00-head.part', import.meta.url), 'utf8')
+const HEAD = readFileSync(new URL('../../client/src/00-head.part', import.meta.url), 'utf8') + readFileSync(new URL('../../client/src/views/engine-settings.cjs', import.meta.url), 'utf8')
 
 function h(type, props, ...children) {
   return { type, props: Object.assign({}, props, children.length === 0 ? {} : { children: children.length === 1 ? children[0] : children }) }
@@ -85,7 +87,7 @@ function newForm(harness) {
   const stub = harness === undefined ? createHarness() : harness
   return {
     harness: stub,
-    form: createSettingsForm({ React: stub.React, h: h, store: createStore() }),
+    form: createSettingsForm({ createEngineSection, React: stub.React, h: h, store: createStore() }),
   }
 }
 
@@ -663,7 +665,76 @@ function engineElementOf(view) {
   await flush()
   assert.deepEqual(engineScope.calls[engineScope.calls.length - 1], ['set', 'godotPath', 'D:\\Godot\\godot.exe'], 'the config scope is written')
 }
+{
+  const block = newForm()
+  const element = engineElementOf(block.form(propsFor({ section: 'engine' })))
+  const view = element.type(element.props)
+  const toggle = find(view, (n) => n.props?.['data-update-enabled'] === 'true')
+  await toggle.props.onChange({target: {checked: false}})
+  assert.deepEqual(engineScope.calls.at(-1), ['set', 'updateNotice', 'off'])
+  engineScope.snapshot.value.updateNotice = 'off'
+  const second = newForm()
+  const next = engineElementOf(second.form(propsFor({ section: 'engine' })))
+  const check = find(next.type(next.props), (n) => n.props?.['data-update-check'] === 'true')
+  assert.equal(check.props.disabled, true)
+  delete engineScope.snapshot.value.updateNotice
+}
 console.log('PASS  the engine path section reads and writes the config scope')
+
+// Manual checks should recover on the same page, including after timeout.
+{
+  const harness = createHarness()
+  const section = createEngineSection({ React: harness.React, h, version: '1.9.0', updateRepo: 'owner/repo' })
+  const render = (locale = 'zh') => {
+    harness.cursor = 0
+    const view = section({ scope: engineScope, t: key => engineCopy[locale][key] })
+    return {
+      check: find(view, n => n.props?.['data-update-check'] === 'true').props,
+      message: find(view, n => n.props?.role === 'status')?.props.children,
+    }
+  }
+  let respond
+  const request = mock.method(globalThis, 'fetch', (...args) => respond(...args))
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    assert.equal(render().message, undefined)
+    engineScope.snapshot.value.updateNotice = 'off'
+    await render().check.onClick()
+    assert.equal(request.mock.callCount(), 0)
+    delete engineScope.snapshot.value.updateNotice
+    respond = (_, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once: true})
+    })
+    const pending = render().check.onClick()
+    mock.timers.tick(4999)
+    assert.equal(render().check.disabled, true)
+    assert.equal(render().message, '正在检查…')
+    mock.timers.tick(1)
+    await pending
+    assert.match(render().message, /超时/)
+    assert.match(render('en').message, /timed out/)
+    for (const [fetch, zh, en] of [
+      [async () => { throw new TypeError('offline') }, /检查网络/, /connection/],
+      [async () => new Response('', { status: 503 }), /暂时不可用/, /unavailable/],
+      [async () => new Response('bad json'), /无法识别/, /Could not read/],
+      [async () => Response.json({version: '1.0.0broken'}), /无法识别/, /Could not read/],
+      [async () => Response.json({version: '1.9.0'}), /已是最新版本/, /Up to date/],
+      [async () => Response.json({version: '1.10.0'}), /有新版本 1\.10\.0/, /New version 1\.10\.0/],
+    ]) {
+      respond = fetch
+      assert.equal(render().check.disabled, false)
+      await render().check.onClick()
+      assert.match(render().message, zh)
+      assert.match(render('en').message, en)
+    }
+    assert.equal(request.mock.callCount(), 7)
+  } finally {
+    delete engineScope.snapshot.value.updateNotice
+    mock.timers.reset()
+    request.mock.restore()
+  }
+}
+console.log('PASS  manual update checks distinguish network, timeout, service and version errors in both languages and allow retry')
 
 // ── the engine section is honest when the runtime has no config form ──────
 {
