@@ -129,7 +129,7 @@ const TC_WORKTREES_URL = '/godot-bridge/task-center/worktrees'
 			}
 		}
 
-		const engineConfig = {"version":"0.3.0","updateRepo":"Smalldy/godot-bridge"}
+		const engineConfig = {"version":"0.4.0","updateRepo":"Smalldy/godot-bridge"}
 const { createEngineSection, engineCopy, createTaskCenterSwitch } = (() => {
 const module = { exports: {} }
 // Shared by the stand-alone engine card and the task center settings page.

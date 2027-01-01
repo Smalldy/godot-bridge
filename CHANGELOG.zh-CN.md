@@ -7,6 +7,33 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### 升级注意事项
+
+- 使用 `godot_ping` 的脚本应先检查 `update_status`。只有 `update_available === false` 表示已确认没有更高版本。
+- 任务中心默认开启。关闭前先等待运行中的任务完成。
+
+### 安装与架构
+
+- 沿用单包安装，在插件设置中增加默认开启的任务中心开关。关闭后保留引擎工具和任务记录。开发自测管理器移至 scripts。
+- 拆分任务中心的查询、决策、恢复、归档与合并。超时决策由后台派发器处理，避免轮询触发任务操作。
+- 配置按文件排队并检查版本，保留多行输入和预设选项。脚本校验要求 Godot 明确报告成功。
+- 文件锁和合并队列按项目隔离。自动归档、恢复和合并与派发共用主控租约。候选重建不再默认执行 npm。
+- 改用原生覆盖率和只读构建检查。
+
+### 修复
+
+- 移除引擎入口对 timer 服务的硬依赖。旧版配置库缺少 volatile 时使用普通字段。修正过期的工作区警告。
+- 保留对抗测试证据。必测项通过时须匹配 ID、命令及预期退出码，默认退出码为 0，可用 expectedExitCode 声明其他值。
+- 按会话隔离 Godot 实例并检查项目身份。终止失败时保留进程句柄，导出成功要求正常退出且产物有更新。
+- 主分支历史检查支持 GitHub PR 并拒绝缺失的目标。修复测试对仓库路径名称的依赖，增加 Godot 4.8 实例与调试保护检查。
+
+### 变更
+
+- 取消全局引擎说明、任务中心规则及更新通知。相关指引随工具和任务中心按需提供。升级检查默认手动触发，可以关闭。
+- 设置页区分连接失败、超时、服务不可用和无效版本信息，支持原地重试。`godot_ping` 新增 `update_status`，不再复用上次结果。未成功比较版本时，`update_available` 从 `false` 改为 `null`。
+
 ## [0.3.0] - 2026-11-29
 
 ### 破坏性变更
@@ -262,6 +289,7 @@
 - `godot_manage_input_map` 使用正确的 Godot 4 键码（修复 godot-mcp 的 Godot 3 基线 bug）。
 - 双语文档（README / install / ARCHITECTURE / COVERAGE），含安装与移除指南；`cordis.patch.yml` 纳入发布 `files`。
 
+[0.4.0]: https://github.com/Smalldy/godot-bridge/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.1...v0.3.0
 [0.2.0]: https://github.com/Smalldy/godot-bridge/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Smalldy/godot-bridge/compare/v0.1.7...v0.1.8
