@@ -11,7 +11,7 @@
   },
   "files": [
     "plugin/",
-    "client/",
+    "client/client.js",
     "cordis.patch.yml",
     "CHANGELOG.md",
     "CHANGELOG.zh-CN.md"
@@ -33,10 +33,11 @@
     "check:syntax": "node scripts/check-syntax.mjs",
     "hooks:install": "node scripts/setup-hooks.mjs",
     "test": "node scripts/test/run.mjs",
-    "verify": "npm run check && npm run check:syntax && npm run build:client && npm run build:skills && npm test",
+    "verify": "npm run check && npm run check:syntax && npm run check:generated && npm test",
     "build:client": "node scripts/build-client.mjs",
     "build:skills": "node scripts/build-skill-resources.mjs",
-    "coverage": "node scripts/coverage.mjs"
+    "coverage": "node scripts/coverage.mjs",
+    "check:generated": "node scripts/build-client.mjs --check && node scripts/build-skill-resources.mjs --check"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2",

@@ -59,3 +59,5 @@ release-notes.md
 # The task-center suite's project fixture. Some tests intentionally drive a real
 # board/lease path here; it is machine-local scratch, not source.
 /demo-project/
+
+/dist/
