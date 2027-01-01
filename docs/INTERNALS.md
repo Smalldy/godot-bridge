@@ -39,74 +39,9 @@ Authority code (dispatch, verdicts, merge, role provisioning) must resolve a Lea
 - `resolveAnyLead(ctx)` — explicit **read-only / display / preflight** lookup (worker-pool inventory, preview names, diagnostics). It must never gate a permission, a dispatch or a verdict.
 - A static test scans `plugin/task-center/*.mjs` and fails on any bare `resolveLead(ctx)`, printing file and line.
 
-## Isolated DSH test harness
+## Developer smoke testing
 
-The task center also ships a real-DSH smoke for the candidate plugin: `plugin/task-center/harness.mjs` starts a **disposable DSH instance** and proves that the candidate loads and answers — without touching the production profile, session or port. Only the tester role (or the user) drives it through `task_center` `harnessStart` / `harnessStatus` / `harnessSmoke` / `harnessRestart` / `harnessStop`; `POST /godot-bridge/task-center/action` exposes the same actions to the GUI.
-
-One `harnessStart` creates, under a single OS-temp root that `harnessStop` removes:
-
-- its own `DSH_HOME` (`<root>/home`) and a fresh `web` profile, with the candidate plugin installed via `dsh plugin --profile web add <candidatePlugin>`;
-- its own copy of the project (`<root>/project`, without `.git`, `.worktrees`, `node_modules`, `dist`, `coverage`);
-- its own free port from `portBase` (a configured `productionPort` is never a candidate) and a fresh web process token.
-
-### Configuration
-
-`<project>/.agents/test-harness.json` holds machine-local paths (like the module's default `dshSource`); every field is optional and `DSH_TEST_HARNESS_*` environment variables win:
-
-| Field | Env | Meaning |
-| --- | --- | --- |
-| `dshSource` | `DSH_TEST_HARNESS_SOURCE` | DSH checkout whose `package.json` version is compared with the running install |
-| `dshCommand` | `DSH_TEST_HARNESS_DSH` | The CLI executable (`argv[0]`). It is spawned **without a shell**, so an absolute path containing spaces is fine; a `.cmd` shim is not — point at the real executable |
-| `dshArgs` | `DSH_TEST_HARNESS_DSH_ARGS` | Prefix argv for that executable, e.g. `["--import", "<tsx loader>", "<checkout>/apps/cli/src/bin.ts"]` or `["<checkout>/apps/cli/lib/bin.js"]`. The env form is a JSON array |
-| `dshEnv` | `DSH_TEST_HARNESS_DSH_ENV` | Extra environment for both CLI calls (JSON object). `DSH_HOME`/`DSH_PROFILE` are always set per instance |
-| `candidatePlugin` | `DSH_TEST_HARNESS_CANDIDATE` | Package installed into the test profile; defaults to this package |
-| `profile` | `DSH_TEST_HARNESS_PROFILE` | Profile name (default `web`) |
-| `portBase` / `portRange` | `DSH_TEST_HARNESS_PORT_BASE` / `…_PORT_RANGE` | Port search window (default 39000 + 100) |
-| `healthPath` / `healthTimeoutMs` / `healthIntervalMs` | matching `…_HEALTH_*` | Readiness probe and its budget |
-| `installTimeoutMs` / `stopTimeoutMs` | `DSH_TEST_HARNESS_INSTALL_TIMEOUT_MS` / `…_STOP_TIMEOUT_MS` | `dsh plugin add` budget and terminate/wait budget |
-| `productionPort` / `productionVersion` | `DSH_TEST_HARNESS_PRODUCTION_PORT` / `…_PRODUCTION_VERSION` | The port to never take, and an explicit production version override |
-
-### The web contract it speaks
-
-A real `dsh web` is **token-gated**: the launcher prints `dsh web: http://127.0.0.1:<port>/?token=<one-shot>`; that URL answers **303 + Set-Cookie**, and `/` answers 401 without the cookie. Node's `fetch` keeps no cookie jar, so the harness copies the token out of the collected stdout, performs the exchange itself and then polls health/page with the cookie. The task-center plugin routes are not gated, so the smoke reaches them directly. Production version detection is explicit config → `DSH_VERSION` → a packaged manifest → the Electron `app.asar` header (plain `fs` cannot follow a path *through* an asar); when none answers, the result is `unknown` and the smoke **fails** rather than passing.
-
-### Visual verification
-
-The isolated instance is also the place where panel/UI work is verified against real renders — the production page is never used for screenshots. `harnessStatus` mirrors `port`, `token`, `url` and `cookie` at the top level so a screenshot tool can be pointed straight at the instance without digging into the nested record:
-
-1. `harnessStart` (tester or user) and take `url` — `http://127.0.0.1:<port>/?token=<one-shot>` — plus `cookie`.
-2. Open the page: the token URL answers 303 + `Set-Cookie`, and the plugin panel is what loads behind it.
-3. Navigate with stable selectors: click `[data-panel="task-center"]`, wait for `[data-panel-root="task-center"]`, switch with `[data-view="board|queue|workers|status|roles"]`, and inside roles with `[data-roles-tab="worker|tester|reviewer"]` / `[data-roles-pane="raw|injected"]`. Task detail overlays are marked `[data-detail]`.
-4. Capture at 1440×900. Every screenshot tool that opens a fresh page loses the panel's in-memory view, so re-walk the navigation prefix for **each** shot; write shots to a normal (non-hidden) directory.
-5. `harnessStop` when done.
-
-A first-launch dialog may sit in front of the panel: close the "preview / continue" variant with `click text="继续"`, or focus-then-Escape the login variant with `click text="开始使用"; key Escape`. See `.agents/notes/design/visual-check.md` for the full runbook.
-
-### Real smoke evidence (this workspace)
-
-The source checkout at `J:\workspace\HARNESS\deepseek-harness` is `0.2.1-rc.2`, but its built `apps/cli/lib` predates the multi-patch bundle manifest (`@deepseek-ai/dsh-web-app` declares an array `dsh.bundle.patch`), so `node apps/cli/lib/bin.js --profile web` dies in `loadProfileDirectory`; the source-through-tsx variant also hits that checkout's missing `semver`. `.agents/test-harness.json` therefore drives the **installed runtime CLI** explicitly — the same entry the desktop app's own `dsh.cmd` uses — so no PATH shim (the broken `npm\dsh.ps1`) is involved. After a successful `pnpm run build` in that checkout, `dshCommand: "node"` plus `dshArgs: ["<checkout>/apps/cli/lib/bin.js"]` is the simpler choice.
-
-```text
-POST …/action {"action":"harnessStart","project":"J:\…\godot-bridge"}
-{"ok":true,"status":"running","port":39000,
- "home":"C:\Users\…\Temp\godot-bridge-harness-Uid58s\home",
- "projectCopy":"C:\Users\…\Temp\godot-bridge-harness-Uid58s\project",
- "profile":"web","pluginInstalled":true,
- "sourceVersion":"0.2.1-rc.2","productionVersion":"0.2.1-rc.2","versionStatus":"match",
- "token":"<printed>","cookie":true,"healthUrl":"http://127.0.0.1:39000/"}
-
-POST …/action {"action":"harnessSmoke"}
-{"ok":true,"versionStatus":"match",
- "checks":{"page":{"ok":true,"status":200,"html":true,"token":true,"cookie":true},
-           "health":{"ok":true,"status":200},
-           "pluginRow":{"ok":true,"status":200},
-           "taskCenterAction":{"ok":true,"status":200}}}
-
-POST …/action {"action":"harnessStop"}
-{"ok":true,"stopped":true,"processExited":true}
-```
-
-Isolation checks run around that sequence: the nested port has no listener after stop, the temp root is removed, the production port still answers, the production `~/.dsh/profiles` mtimes are unchanged and no instance process survives (`netstat`/process sweep). A version mismatch (or an unverifiable version) makes `harnessSmoke` return `ok:false, code:"version-mismatch"` naming both sides; an unreachable instance returns `health-timeout` with the last health status and log tail — never a pass.
+The developer test manager lives in `scripts/lib/harness.mjs`. Configure the local DSH source with `DSH_TEST_HARNESS_SOURCE` or `dshSource` in `.agents/test-harness.json`. Packages exclude the manager and the default tool omits `harness*` actions.
 
 ## How it works
 

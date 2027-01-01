@@ -2,6 +2,10 @@
 
 # godot-bridge — 架构说明
 
+单个 DSH 包保留两个组件入口。`task-center/index.mjs` 按 `taskCenterEnabled` 动态加载 `runtime.mjs`，由 Cordis 管理任务组件的注册与释放。关闭时仅保留设置监听，客户端不创建任务 Store。
+
+`project-files.mjs` 负责条件写入与冲突重试，`project-config.mjs` 负责文本变换，`headless.mjs` 负责一次性引擎进程。任务中心通过 `actions/registry.mjs` 对每个公开动作检查处理器。派发与自动维护共用项目主控租约，快照只读取当前项目有效的锁。
+
 ## 为什么存在
 
 [godot-mcp](https://github.com/tugcantopaloglu/godot-mcp) 是一个 MCP 服务器（stdio JSON-RPC），包了三层真正的活：
@@ -42,6 +46,8 @@ godot-bridge 走 harness 的**原始 `subprocess` 服务**——shell 执行器�
 
 ## 任务中心（第二个组件行）
 
+`api.mjs` 组装动作处理器。`snapshot.mjs` 与 `project-scope.mjs` 生成查询结果。`decision-requests.mjs`、`decision-executor.mjs` 与 `stage-decisions.mjs` 分别负责发起确认、处理结果和阶段超时。派发器负责处理到期决策，刷新页面不会执行默认动作。`maintenance.mjs` 合并同项目的并发维护请求，协调 `recovery.mjs`、`archive-service.mjs` 和 `merge-queue.mjs`。
+
 同一个包通过 `cordis.patch.yml` 挂载第二个 Loader 行：
 
 ```yaml
@@ -62,7 +68,7 @@ godot-bridge 走 harness 的**原始 `subprocess` 服务**——shell 执行器�
 - 每次读取都会校验并规范化：未来版本会被拒绝而不是降级覆盖；重复或非法 id 会被拒绝；读到 v1 板子会自动迁移（旧状态坍缩到当前词表、`blockedBy` 变成 `dependsOn`，旧 claim 被释放，因为持有它的进程已经不在了）。
 - 并发分三层：进程内按路径串行化、跨进程用 `replaceIfVersion`（FsVersion CAS），遇到 `FS_STALE_VERSION` 时重读并**重放变更函数**（不是重放上次结果），最多尝试三次。
 - 写入使用的沙箱策略以项目目录为根，因此落在会话 workspace 之外的任务板仍可写。
-- `<项目>/.agents/roles.json` 保存角色 profile（见 **角色**），`<项目>/.agents/test-harness.json` 保存机器本地的 harness 路径（见 README）。两者都是可选的项目级运行态文件。
+- `<项目>/.agents/roles.json` 保存角色配置。
 
 ### 阶段机
 
@@ -160,23 +166,23 @@ godot-bridge 走 harness 的**原始 `subprocess` 服务**——shell 执行器�
 
 ### 分支保护
 
-任务中心是工作进入 target 分支（`feat/task-center-v2`）的唯一通道。`scripts/check-target-history.mjs`（`npm run check:target`，也已接入 `npm run check`）会遍历 target 历史，为每个**非 merge** commit 给出三种来源之一的解释：
+默认目标分支为 `main`。`scripts/check-target-history.mjs`（`npm run check:target`，也已接入 `npm run check`）会遍历 target 历史，为每个**非 merge** commit 给出三种来源之一的解释：
 
-1. `task/<id>-<n>`、`test/<id>` 或 `merge/<id>` 分支的合并记录——该 commit 来自这次合并的侧分支；
+1. GitHub PR 合并或 `task/<id>-<n>`、`test/<id>` 或 `merge/<id>` 分支的合并记录——该 commit 来自这次合并的侧分支；
 2. `<项目>/.agents/tasks.json` 中 `done` **且**已合并的任务，其记录的 commit（或 merge head）就是该 commit；
 3. 脚本里声明的**紧急例外**（`EMERGENCY_EXCEPTIONS`），必须写明原因与事后追溯的任务卡。
 
-其余 commit 会连同 hash 与 subject 一起报错并非零退出。`LEGACY_UP_TO` 之前的历史早于本策略，只报告为跳过、绝不改写；守卫保护它之后的每一个 commit。target ref 缺失（浅克隆 CI）只报告并跳过，不会让检查失败。
+其余 commit 会连同 hash 与 subject 一起报错并非零退出。策略生效前的历史及截至 e9c34db 的 9 个站点文档提交已单独记录。目标引用缺失会导致检查失败。
 
 **紧急 hotfix 流程**：允许用 `TASK_CENTER_MERGE=1` 把线上修复直接落到 target，但必须同时满足三条——补一张覆盖该修复（含回归测试）的追溯任务卡、在 CHANGELOG 写明涉及的 commit、在 `EMERGENCY_EXCEPTIONS` 中登记原因与任务卡号。两次 merge-queue hotfix 就是这样记录的：`1695506`（合并）与 `2c895b4`（修复——候选合并幂等 + 限制 git 子进程），由 T-30 的回归测试与看门狗现在保障的有界宿主动作路径追溯覆盖。
 
 **本地钩子**：`node scripts/setup-hooks.mjs` 写入 `.githooks/pre-commit` 并设置 `core.hooksPath=.githooks`，在 target 上直接提交会被拒绝并指向任务中心；`TASK_CENTER_MERGE=1` 是显式绕过，detached HEAD 不会被归到 target。钩子只读当前分支，因此不影响 task 分支，也不影响宿主的合并流程。
 
-**已知限制**：守卫识别的是任务中心写入的 `Merge branch '<分支>' …` 与 `Merge <分支>: …` 两种合并文案；托管平台自己的措辞（例如 `Merge pull request #N from …`）无法识别侧分支，这类合并会表现为不可追溯 commit，需要先登记例外，直到解析器支持该文案。target ref 缺失（浅克隆 CI）只会报告并跳过、不会失败，因此 CI 应保留或先 fetch target ref，并把“跳过”视为本次保护未被真正执行的信号。`npm run hooks:install` 会在仓库内写入 `.githooks/`，该目录按设计不入库：请把它加入 `.gitignore`，或团队希望共享钩子时直接提交它。
+**历史检查**识别标准的双亲 GitHub PR 合并和任务合并。CI 检查 HEAD，并根据 PR 事件的基线提交和源提交识别临时合并。压缩或变基合并会丢失侧分支，需要另外提供追溯依据。CI 应保留完整历史。
 
 ### 隔离 DSH harness
 
-tester（或用户）可以通过 `harnessStart`/`harnessStatus`/`harnessSmoke`/`harnessRestart`/`harnessStop` 驱动一个用完即弃的 DSH 实例。它有独立的 `DSH_HOME`、profile、空闲端口与项目副本，把候选插件装入其中，并证明页面、health、插件行与任务中心路由可应答——全程不碰生产 profile、会话与端口。版本不匹配（或无法确定版本）时 smoke 失败；实例不可达则返回 `health-timeout` 并附最后 health 状态与日志尾巴。配置与真实冒烟记录见 README。
+`scripts/lib/harness.mjs` 仅供开发自测。通过 `DSH_TEST_HARNESS_SOURCE` 或 `.agents/test-harness.json` 的 `dshSource` 指定本地 DSH 源码。安装包不包含该管理器，默认工具不提供 `harness*` 动作。
 
 ### 边界
 

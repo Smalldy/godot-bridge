@@ -7,7 +7,7 @@
 
 ## 这是什么
 
-GodotBridge 是一个原生 **DeepSeek Harness (DSH)** 插件，用于 AI 辅助游戏开发。它包含两个组件：
+GodotBridge 是一个原生 **DeepSeek Harness (DSH)** 插件，用于 AI 辅助游戏开发。一次安装包含两个组件：
 
 - **GodotBridge** 通过游戏内置的 TCP 交互服务器连接运行中的 **Godot 4.x** 游戏，让 Agent 查看当前画面、操作游戏并验证改动；同时也能创建和修改项目里的脚本、场景、资源、设置，并执行 headless 导出等操作。
 - **任务中心** 基于 DSH 原生的智能体团队能力，把需求对齐、代码开发、独立评审、独立测试和合并串成一条流水线。每张任务卡在自己的 git worktree 中执行，按依赖排队，并用文件锁隔离写入；不相关的任务可以并行，不会互相覆盖。
@@ -20,7 +20,7 @@ GodotBridge 是一个原生 **DeepSeek Harness (DSH)** 插件，用于 AI 辅助
 
 激活任务中心后，可以直接和当前对话里的 Agent 对齐需求，创建“开发”或“调查”任务卡。任务完成后会经过独立评审和测试，再由宿主合并；如果 target 移动或出现合并冲突，会重建候选并重测，而不是合并过期结果。
 
-GodotBridge 已在 GitHub 开源，并已收录于 DSH 插件市场。任务中心本身也是在任务中心里持续迭代的。
+[查看安装步骤](install.zh-CN.md)
 
 ### 技术形态
 
@@ -105,11 +105,13 @@ task_center { action: "onboard" }
 
 ## 安装
 
+任务中心默认开启。只用 Godot 工具时，在 DSH 的「插件 → godot-bridge → 设置」中关闭「启用任务中心」。这会停止当前 profile 的后台派发、归档和自动合并，隐藏任务面板与侧栏，保留项目中的任务记录和 17 个 Godot 工具。已有任务运行时，请等任务结束后再关闭。重新开启无需安装其他包。
+
 GodotBridge 支持 **DSH 桌面版** 和 **DSH 网页版**；不支持 CLI-only 会话。
 
 ### 桌面版
 
-打开 DSH 插件市场，搜索 `godot-bridge`，安装后重启 DSH。不需要命令行。
+在 DSH 桌面版的插件市场搜索 `godot-bridge`，确认作者为 `Smalldy`，安装后重启 DSH。一次安装即可使用 Godot 工具和任务中心，无需克隆仓库或手动打包。
 
 ### DSH 网页版
 
@@ -119,11 +121,7 @@ GodotBridge 支持 **DSH 桌面版** 和 **DSH 网页版**；不支持 CLI-only 
 dsh plugin --profile web add github:Smalldy/godot-bridge
 ```
 
-这是 **Web profile 命令**，不是通用 CLI 安装方式。`dsh plugin` 是 pnpm 转发器：把包装进 profile 的 `node_modules`，并因包内声明 `dsh.bundle`（其 `cordis.patch.yml` 插入 `tool-godot-bridge` 行）而把它追加进该 profile 的 `dsh.profile.bundles` 层列表。`web` 就是 Web 应用启动所用的标准 profile——这条命令把工具加进标准模式，不会新建 profile。重启后该 profile 的会话都有 17 个 `godot_*` 工具。已收录于 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 社区清单（topic：`dsh-plugin`）。
-
-在网页版上，这条命令也可安装本地 checkout 或 tarball（`dsh plugin --profile web add ./path/to/godot-bridge`）。
-
-> 插件是标准 DSH bundle 模块：`import { defineTool } from '@deepseek-ai/dsh-tools'` 并经 `ctx.tools.register` 注册。它必须通过上面的 bundle 机制安装。DSH 通过 launcher 的 runtime resolution 从自己的安装里提供 `@deepseek-ai/*`：装进 profile 的包会自动解析；而 `link:`/符号链接的 checkout 只有在插件自己的 `peerDependencies` 里声明了这些包名时才会被路由（godot-bridge ≥ 0.1.8 已声明——见 [DSH 0.2+ 兼容性与故障排查](#dsh-02-兼容性与故障排查)）。不要把文件复制进用户 agent 预设（`~/.dsh/.agent-presets/...`）；那个位置不在任何解析范围内，解析不到 `@deepseek-ai/dsh-tools`。
+重启 DSH Web 后，检查插件页中的 `godot-bridge` 是否包含 `tool-godot-bridge` 和 `task-center` 两个组件。详细说明见[安装与维护](install.zh-CN.md)。
 
 ### 移除
 
@@ -140,7 +138,7 @@ dsh plugin --profile web add github:Smalldy/godot-bridge
 最低版本是 **DSH 0.2.2-rc.2**：这一版引入具名、多层子代理和按会话启用的 AgentTeam，任务中心依赖这套模型。DSH 0.2 用进程内的 **runtime resolution** 取代了旧的物理 module-fallback 层：launcher 把它装进 Node 的 ESM 与 CommonJS 解析器。解析器会针对「哪个模块在 import」决定是否把裸 `@deepseek-ai/*` 说明符路由到安装版自己的副本——这正是依赖 harness 包的插件能否加载的前提：
 
 - **装在 profile 内**（`dsh plugin add github:…`、tarball，或任何位于 `$DSH_HOME/profiles/<name>/node_modules` 下的副本）：harness 包自动从安装版解析，无需任何声明。
-- **以 `link:` 安装**（符号链接指向本地 checkout）：插件真实路径落在 profiles 树之外，而 Node 的 ESM loader 会先 realpath 再 import。这种 *linked root* **只有在插件自己的 `peerDependencies` 里声明了该包名时**才会被路由——解析器读的是 `peerDependencies` 的键，不是 `dependencies`。godot-bridge 0.3.0 声明了 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery`，并标记 optional，避免 pnpm 去 registry 安装 harness 包。
+- **以 `link:` 安装**（符号链接指向本地 checkout）：插件真实路径落在 profiles 树之外，而 Node 的 ESM loader 会先 realpath 再 import。这种 *linked root* **只有在插件自己的 `peerDependencies` 里声明了该包名时**才会被路由——解析器读的是 `peerDependencies` 的键，不是 `dependencies`。godot-bridge 0.4.0 声明了 `@deepseek-ai/dsh-tools` 与 `@deepseek-ai/schemastery`，并标记 optional，避免 pnpm 去 registry 安装 harness 包。
 
 ### 症状
 
@@ -165,11 +163,13 @@ node scripts/diagnose-dsh-resolution.mjs --profile <profile> --expect ok   # 需
 
 ## 更新提示
 
-插件加载时会做一次**尽力而为**的版本检查：抓取仓库 `main` 分支的 `package.json`（`raw.githubusercontent.com`，5 秒超时，失败/离线时静默跳过），与已安装版本比较。存在更新时注册一条系统提示（system-prompt section），让模型在每个会话里转达 **"godot-bridge 有可用更新：已装 X，最新 Y"**，直到插件更新（`dsh plugin --profile web update godot-bridge`，然后重启 DSH）为止。`godot_ping` 也会额外返回 `plugin_version` / `latest_version` / `update_available`，可随时按需查询。
+默认仅手动检查。打开插件设置的 Godot 引擎区，点击“检查更新”，或显式调用 `godot_ping({check_update: true})`。检查会读取仓库 main 分支上的 package.json，超时为 5 秒。插件启动和普通 ping 不检查版本，聊天中也不会收到全局升级指令。关闭“允许手动检查更新”或设置 `updateNotice: off` 可禁用检查。
 
-**发布更新**：在 `package.json` 里**递增 `version`**（这是发布标记）并推送——版本没变就不会触发提示。fork 场景：设置 `package.json` 的 `repository` 后，检查会自动跟随你的 fork。
+连接失败、超时、服务不可用或版本信息无效时，设置页会说明原因。可以直接重试，本地 Godot 工具仍可使用。
 
-已知限制：提示是系统提示 section，所以 persona 为 complete/抑制型（如**极简模式** `minimal`）的预设不会显示；检查需要启动时能联网。
+`godot_ping` 的 `update_status` 只反映本次调用。检查成功时，`available` 表示有更新，`current` 表示未发现更高版本。未检查（`not_checked`）、已关闭（`disabled`）或检查失败（`unreachable`、`timeout`、`unavailable`、`invalid_response`）时，`latest_version` 和 `update_available` 都为 `null`。只有 `update_available === false` 才表示已确认没有更新。
+
+发布前更新 package.json 中的 version 和 repository，再运行 `npm run build:client`，让设置页显示正确的版本信息。
 
 ## 用法
 
@@ -198,7 +198,7 @@ Godot 可执行文件解析顺序：每次调用的 `godot_path` 参数 → `god
 
 ```
 plugin/godot-bridge.mjs           # 插件入口（标准 DSH 模块，命名导出 name/inject/apply）
-plugin/task-center/               # 任务中心宿主半侧（schema / board / service / locks / dispatch / merge / git / api / state / tool / routes / skill / harness / index）
+plugin/task-center/               # 任务中心宿主半侧（schema / board / service / locks / dispatch / merge / git / api / state / tool / routes / skill / index）
 client/client.js                  # 浏览器半侧：引擎路径配置 + 任务中心面板（dsh.client）
 plugin/mcp_interaction_server.gd  # 取自 godot-mcp（MIT）——游戏内 TCP 服务器 autoload
 plugin/godot_operations.gd        # 取自 godot-mcp（MIT）——headless 操作脚本
@@ -215,7 +215,11 @@ scripts/setup-hooks.mjs            # 安装 pre-commit target 守卫（`npm run 
 scripts/diagnose-dsh-resolution.mjs  # 可重跑的 DSH 运行时解析诊断（仅开发用）
 ```
 
-任务中心会在 `<项目>/.agents/` 下写项目级运行态文件：`tasks.json`（任务板）、`roles.json`（角色 profile），以及可选的 `test-harness.json`（机器本地的 harness 路径）。它们是运行态而非源码——请加入 `.gitignore`。
+任务中心在项目的 `.agents/` 下保存任务板 `tasks.json` 与角色配置 `roles.json`，请将这些运行文件加入 `.gitignore`。
+
+`scripts/lib/harness.mjs` 仅供开发自测。通过 `DSH_TEST_HARNESS_SOURCE` 或 `.agents/test-harness.json` 的 `dshSource` 指定本地 DSH 源码。安装包不包含该管理器，默认工具不提供 `harness*` 动作。
+
+`npm run verify` 只检查已提交的客户端和动作参考是否与源码一致，并运行测试。更新生成物请用 `npm run build:client` 和 `npm run build:skills`。`npm run coverage` 使用 Node 原生统计，仅计算已加载的插件 `.mjs` 和客户端源码 `.cjs`，默认行覆盖率下限为 85%。设置 `GODOT_BIN` 后测试还会调用真实 Godot 校验脚本和导出 PCK。
 
 `mcp_interaction_server.gd`、`godot_operations.gd` 与 `validate_script.gd` 取自 [godot-mcp](https://github.com/tugcantopaloglu/godot-mcp)（MIT，随包内置）。插件通过模块相对路径定位这些脚本（`import.meta.url`）；传显式 `ops_script` / `validate_script` 参数可覆盖。
 
