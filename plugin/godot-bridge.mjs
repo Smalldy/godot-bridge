@@ -41,6 +41,15 @@ import {
   logSizeWarning,
   parseDebuggerTrace,
 } from './debug-guard.mjs'
+import {
+  buildUpdateNoticeText,
+  defaultUpdateStatePath,
+  isNewer,
+  normalizeUpdateNoticeMode,
+  shouldCheckForUpdate,
+  shouldRegisterUpdateNotice,
+  writeLastNotifiedVersion,
+} from './update-notice.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,8 +77,10 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
 // resolved value is a frozen `{ get() }` reference), so the live value is read
 // through that reference.
 const godotPathField = Schema.string().default('').volatile()
+const updateNoticeField = Schema.string().default('once').volatile()
 export const Config = Schema.object({
   godotPath: godotPathField,
+  updateNotice: updateNoticeField,
 })
 
 export function apply(ctx, config) {
@@ -429,16 +440,21 @@ export function apply(ctx, config) {
     }
   }
 
-  // Fire-and-forget: never delays boot and never fails the plugin. When a
-  // newer version exists it registers a global system-prompt section with an
-  // imperative instruction, so the model surfaces the notice in every session
-  // until the plugin is updated.
+  // Fire-and-forget: never delays boot and never fails the plugin. Respects
+  // config.updateNotice ("once" | "off" | "always", default "once"): "off"
+  // skips both the startup network check and prompt injection; "once" records
+  // the last notified version on disk so the same update is not repeated on
+  // every session.
   ;(async function checkForUpdate() {
     try {
+      const mode = normalizeUpdateNoticeMode(readField(config && config.updateNotice))
+      if (!shouldCheckForUpdate(mode)) return
       const latest = await fetchLatestVersion()
       if (latest && isNewer(latest, INSTALLED_VERSION)) {
         updateState.latest = latest
         updateState.available = true
+        const statePath = defaultUpdateStatePath()
+        if (!shouldRegisterUpdateNotice({ mode, installed: INSTALLED_VERSION, latest, statePath })) return
         try {
           const systemPrompt = ctx.systemPrompt
           if (systemPrompt) {
@@ -446,13 +462,12 @@ export function apply(ctx, config) {
               return systemPrompt.section({
                 name: 'godot-bridge:update',
                 order: 90,
-                text: 'IMPORTANT - you must inform the user: godot-bridge has an update available (installed '
-                  + (INSTALLED_VERSION || '?') + ', latest ' + latest
-                  + '). Tell them to run `dsh plugin --profile web update godot-bridge` and restart DSH. '
-                  + '重要 - 你必须告知用户：godot-bridge 有可用更新（已装 ' + (INSTALLED_VERSION || '?')
-                  + '，最新 ' + latest + '）。请用户执行 `dsh plugin --profile web update godot-bridge` 并重启 DSH。',
+                text: buildUpdateNoticeText(INSTALLED_VERSION, latest),
               })
             })
+            if (mode === 'once') {
+              writeLastNotifiedVersion(statePath, latest)
+            }
             try {
               ctx.logger.info('[godot-bridge] update notice registered: ' + (INSTALLED_VERSION || '?') + ' -> ' + latest)
             } catch (e) {}
