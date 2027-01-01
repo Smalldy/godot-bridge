@@ -154,7 +154,8 @@ export function createState(ctx, options) {
   // projectHint stays for callers that only need "the last project seen", but
   // it is never a resolution fallback; the registry + resolver own that.
   const memory = {
-    locks: emptyLocks(),
+    projectLocks: new Map(),
+    maintenanceByProject: new Map(),
     projectHint: null,
     registry: { version: 1, projects: [], lastActiveProjectId: null },
     registryLoaded: false,
@@ -656,14 +657,32 @@ export function createState(ctx, options) {
     }
   }
 
-  /** Reap expired file locks; returns the events for whoever asked. */
-  function sweepLocks() {
-    const result = expireLocks(memory.locks, clock())
-    memory.locks = result.locks
+  // Task IDs and paths are unique only within a project. Reads never mutate
+  // the live table, including while a dispatcher is preparing a worktree.
+  function locksFor(project) {
+    const id = projectRefOf(resolve(project)).id
+    if (!memory.projectLocks.has(id)) memory.projectLocks.set(id, {locks: emptyLocks()})
+    return memory.projectLocks.get(id)
+  }
+
+  function visibleLocks(project, board, now) {
+    if (!project) return emptyLocks()
+    const running = new Set(board.tasks.filter(t => t.status === 'running').map(t => t.id))
+    const held = memory.projectLocks.get(projectRefOf(resolve(project)).id)?.locks ?? {}
+    return Object.fromEntries(Object.entries(held).filter(([,lock]) =>
+      (!lock.taskId || running.has(lock.taskId)) && (!lock.leaseUntil || Date.parse(lock.leaseUntil) > now)))
+  }
+
+  function sweepLocks(project) {
+    const table = locksFor(project)
+    const result = expireLocks(table.locks, clock())
+    table.locks = result.locks
     return result.expired
   }
 
   return {
+    locksFor,
+    visibleLocks,
     clock: clock,
     memory: memory,
     read: read,

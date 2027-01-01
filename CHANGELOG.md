@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### Upgrade notes
+
+- Scripts using `godot_ping` should check `update_status` first. Only `update_available === false` confirms no newer version was found.
+- Task Center remains enabled by default. Let running tasks finish before disabling it.
+
+### Packaging and architecture
+
+- Kept one package and added a Task Center switch in plugin settings. Disabling it preserves engine access and project records. Moved the developer test manager to scripts.
+- Separated queries, decisions, recovery, archives and merges. Dispatch processes decision deadlines independently of panel polling.
+- Serialized version-checked configuration edits, preserving multiline inputs and preset options. Require explicit Godot script validation success.
+- Scoped locks and merge queues by project. Dispatch, archive, recovery and automatic merges share a leader lease. Rebuilds no longer assume npm.
+- Adopted native coverage and read-only checks of generated resources.
+
+### Fixed
+
+- Removed the engine row's timer dependency, added a fallback for hosts without volatile config fields and expired stale workspace readings.
+- Preserved structured adversarial evidence. Required probes must match their ID, command and expected exit status to pass. The default is zero, overridable with expectedExitCode.
+- Scoped Godot instances to sessions and verified project identity. Failed stops retain their process handles. Exports require a clean exit and a fresh artifact.
+- Checked main history including GitHub PR merges, failed on missing targets, removed the checkout name assumption and added instance and debugger checks for Godot 4.8.
+
+### Changed
+
+- Moved engine and task center guidance out of global prompts. Update checks are manual and can be disabled.
+- Settings distinguish connection failures, timeouts, service errors and invalid version data, with retry on the same page. `godot_ping` adds `update_status` and no longer reuses a previous result. `update_available` changes from `false` to `null` when no comparison succeeded.
+
 ## [0.3.0] - 2026-11-29
 
 ### Breaking
@@ -262,6 +289,7 @@ Initial release — a standard DSH bundle that replaces the godot-mcp MCP server
 - Correct Godot 4 keycodes in `godot_manage_input_map` (fixes godot-mcp's Godot 3 baseline bug).
 - Bilingual documentation (README / install / ARCHITECTURE / COVERAGE) incl. install and uninstall guides; `cordis.patch.yml` included in published `files`.
 
+[0.4.0]: https://github.com/Smalldy/godot-bridge/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Smalldy/godot-bridge/compare/v0.2.1...v0.3.0
 [0.2.0]: https://github.com/Smalldy/godot-bridge/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Smalldy/godot-bridge/compare/v0.1.7...v0.1.8

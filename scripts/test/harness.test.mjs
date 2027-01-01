@@ -6,7 +6,8 @@
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   HARNESS_CONFIG_FILE,
   compareVersions,
@@ -18,7 +19,7 @@ import {
   sourceVersionOf,
   tokenFromLogs,
   tokenUrl,
-} from '../../plugin/task-center/harness.mjs'
+} from '../lib/harness.mjs'
 import { createApi } from '../../plugin/task-center/api.mjs'
 import { createRig } from './support/fixtures.mjs'
 
@@ -226,8 +227,8 @@ function baseOptions(extra) {
   check('the environment overrides the project file for numbers', config.portBase === 42000, String(config.portBase))
   check('unset fields keep the project file value', config.candidatePlugin === '/cfg/candidate', config.candidatePlugin)
   const fallback = await resolveHarnessConfig({ projectPath: '/none', fsOps: fs, env: {} })
-  check('a project without config uses the DSH source default', fallback.dshSource === 'J:\\workspace\\HARNESS\\deepseek-harness', fallback.dshSource)
-  check('the candidate defaults to this plugin package', fallback.candidatePlugin.length > 0 && fallback.candidatePlugin.indexOf('godot-bridge') > 0, fallback.candidatePlugin)
+  check('the developer config must supply a DSH source', !fallback.dshSource, fallback.dshSource)
+  check('the candidate defaults to this plugin package', resolve(fallback.candidatePlugin) === resolve(fileURLToPath(new URL('../../', import.meta.url))), fallback.candidatePlugin)
   check('install and stop timeouts have defaults', fallback.installTimeoutMs === 120000 && fallback.stopTimeoutMs === 5000, JSON.stringify({ install: fallback.installTimeoutMs, stop: fallback.stopTimeoutMs }))
 }
 

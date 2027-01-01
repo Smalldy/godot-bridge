@@ -3,7 +3,7 @@
  * Target-branch history guard. Run it in CI and before a release:
  * `npm run check:target` (or `node scripts/check-target-history.mjs --target <ref>`).
  *
- * The task center is the only way work reaches the protected target branch. Every
+ * Task merges and GitHub PR merges are accepted on the protected target. Every
  * non-merge commit there must be explainable by one of:
  *
  *   1. a merge of a task/test/merge branch ("Merge branch 'task/T-36-3' into
@@ -17,7 +17,7 @@
  * History before LEGACY_UP_TO predates this policy and is reported as skipped,
  * never silently "fixed": the guard protects every commit AFTER that point.
  *
- * Exit codes: 0 = traceable (or target ref absent), 1 = untraceable commits,
+ * Exit codes: 0 = traceable, 1 = untraceable commits,
  * 2 = usage error.
  *
  * Note on process spawning: git's output is captured through a temporary file
@@ -32,7 +32,11 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 /** The protected target. Overridable with --target or TASK_CENTER_TARGET. */
-export const DEFAULT_TARGET = 'feat/task-center-v2'
+export const DEFAULT_TARGET = 'main'
+
+// The nine direct Pages commits preceding release PR #18. Preserve the original
+// task branch cutoff and account for only this reviewed main-line interval.
+const SITE_HISTORY = 'bb1fe822ab29473b9a57503985f58dd34422bd82..e9c34db1fcd3d4096dccf2b1327905cf5c587c1a'
 
 /** Commits reachable from here predate the merge policy. 49b0909 is the last
  * direct commit that landed on the target before the task/test merge rule; every
@@ -185,8 +189,7 @@ export function boardCommits(project) {
  * The verdict. Returns:
  *   { ok, skipped?, target, project, checked, merges, legacySkipped, exceptions,
  *     declaredExceptions, viaBoard, untraceable: [{ hash, subject }] }
- * A missing target ref is reported as skipped (a shallow CI checkout must not
- * fail), and the repository is never mutated.
+ * Missing target refs are errors. The repository is never mutated.
  */
 export function checkTargetHistory(options = {}) {
   const cwd = options.cwd === undefined ? process.cwd() : options.cwd
@@ -200,7 +203,7 @@ export function checkTargetHistory(options = {}) {
 
   if (!refExists(cwd, target)) {
     return {
-      ok: true,
+      ok: false,
       skipped: 'unknown-target',
       target,
       project,
@@ -217,16 +220,47 @@ export function checkTargetHistory(options = {}) {
   // 1. Every commit a task/test/merge merge brought in is traceable.
   const traceable = new Set()
   const merges = []
-  for (const line of gitLines(cwd, ['log', '--merges', '--format=%H%x1f%P%x1f%s', target])) {
+  // Read the graph once, avoiding one git process per historical merge.
+  const graph = new Map()
+  const subjects = new Map()
+  for (const line of gitLines(cwd, ['log', '--format=%H%x1f%P%x1f%s', target])) {
     const parts = line.split('\x1f')
     if (parts.length < 3) continue
     const hash = parts[0]
     const parents = parts[1].split(' ').filter((value) => value !== '')
     const subject = parts.slice(2).join('\x1f')
+    graph.set(hash, parents)
+    subjects.set(hash, subject)
+  }
+  const tip = runGit(cwd, ['rev-parse', target + '^{commit}'])
+  const isPr = process.env.GITHUB_EVENT_NAME === 'pull_request' && !options.target
+  const prBase = options.prBase ?? (isPr ? process.env.GBT_PR_BASE : null)
+  const prHead = options.prHead ?? (isPr ? process.env.GBT_PR_HEAD : null)
+  const mainline = new Set()
+  for (let hash = tip; hash; hash = graph.get(hash)?.[0]) mainline.add(hash)
+  for (const [hash, parents] of graph) {
+    if (parents.length < 2) continue
+    const subject = subjects.get(hash)
     const branch = mergedBranchOf(subject)
-    const traced = branch !== null && TRACED_BRANCH.test(branch) && parents.length >= 2
+    const pullRequest = mainline.has(hash) && /^Merge pull request #\d+ from \S+\/\S+/.test(subject)
+    const candidate = hash === tip && parents[0] === prBase && parents[1] === prHead
+    const traced = parents.length === 2 && (pullRequest || candidate || (branch !== null && TRACED_BRANCH.test(branch)))
     if (traced) {
-      for (const side of gitLines(cwd, ['rev-list', parents[1], '--not', parents[0]])) traceable.add(side)
+      // Include the second parent's history except ancestors of the first.
+      const excluded = new Set()
+      function walk(start, seen, stop) {
+        const pending = [start]
+        while (pending.length) {
+          const node = pending.pop()
+          if (seen.has(node) || stop?.has(node)) continue
+          seen.add(node)
+          pending.push(...graph.get(node))
+        }
+      }
+      walk(parents[0], excluded)
+      const included = new Set()
+      walk(parents[1], included, excluded)
+      for (const side of included) traceable.add(side)
     }
     merges.push({ hash, subject, branch, traced })
   }
@@ -234,6 +268,9 @@ export function checkTargetHistory(options = {}) {
   // 2. Board-recorded done+merged commits, the frozen legacy range, exceptions.
   const board = boardCommits(project)
   const legacySet = legacy !== null && legacy !== '' && refExists(cwd, legacy) ? new Set(gitLines(cwd, ['rev-list', legacy])) : new Set()
+  if (graph.has(SITE_HISTORY.split('..')[1])) {
+    for (const hash of gitLines(cwd, ['rev-list', '--first-parent', SITE_HISTORY])) legacySet.add(hash)
+  }
   const exceptionByHash = new Map(exceptions.map((entry) => [entry.commit, entry]))
 
   let checked = 0
@@ -324,8 +361,8 @@ export function main(argv = process.argv.slice(2)) {
     return result.ok ? 0 : 1
   }
   if (result.skipped === 'unknown-target') {
-    console.log('! target ' + result.target + ' is not present in this repository; nothing to check')
-    return 0
+    console.error('Missing target ref: ' + result.target)
+    return 1
   }
   const mergeCount = result.merges.filter((entry) => entry.traced === true).length
   if (result.ok === true) {

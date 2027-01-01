@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 /** Where the DSH source checkout lives by default (overridable by the project
  * config or the environment). */
-export const DEFAULT_DSH_SOURCE = 'J:\\workspace\\HARNESS\\deepseek-harness'
+export const DEFAULT_DSH_SOURCE = ''
 
 /** The candidate plugin is this package unless configured otherwise. */
 export const DEFAULT_CANDIDATE_PLUGIN = fileURLToPath(new URL('../../', import.meta.url))

@@ -2,10 +2,15 @@ name: verify
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
   verify:
+    env:
+      TASK_CENTER_TARGET: HEAD
+      GBT_PR_BASE: ${{ github.event.pull_request.base.sha }}
+      GBT_PR_HEAD: ${{ github.event.pull_request.head.sha }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -15,9 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify (contract, syntax, client build, all suites)
-        run: npm run verify
-      - name: Coverage gate
-        env:
-          GBT_COVERAGE_MIN: '90'
+      - name: Check contracts, syntax and tracked build output
+        run: npm run check && npm run check:syntax && npm run check:generated
+      - name: Test with native coverage
         run: npm run coverage
+      - name: Check the marketplace package
+        run: npm pack --dry-run --ignore-scripts

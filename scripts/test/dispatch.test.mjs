@@ -223,8 +223,10 @@ async function boardOf(rig) {
     const question = asked.ok === true ? asked.pending.filter((decision) => decision.eventKey === STAGE_EVENTS.devTimeout)[0] : undefined
     check('round ' + String(round) + ': the dev timeout asks instead of blocking', question !== undefined && question.options.map((option) => option.id).join(',') === 'continue,retry-dev,cancel,cancel-tree', JSON.stringify(asked.pending.map((decision) => decision.eventKey)))
     clockNow += 121 * 1000
-    const listed = await rig.action('decisionList', {})
-    check('round ' + String(round) + ': the unanswered question defaults to continue', listed.ok === true && listed.expired.length === 1, JSON.stringify(listed.expired))
+    await rig.settle()
+    const listed = await rig.action('decisionList', { decisionStatus: 'expired' })
+    const expired = listed.decisions.find(record => record.id === question?.id)
+    check('round ' + String(round) + ': dispatch applies the safe default', expired?.resolution?.option === 'continue', JSON.stringify(expired))
     const row = (await boardOf(rig)).tasks.filter((entry) => entry.id === task.id)[0]
     if (round < STAGE_CONTINUE_LIMIT) {
       check('round ' + String(round) + ': the card keeps running with the same worker', row.status === 'running' && row.assignee !== null && taskAgents.calls.filter((call) => call.kind === 'startWorker').length === 1, String(row.status))

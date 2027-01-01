@@ -211,9 +211,14 @@ function postHttpAction(byPath, body) {
   const asked = await rig.api.perform('create', { title: 'Timed card', kind: 'dev', verification: PROBES }, agentContext(rig, 'timer'))
   check('S2 a timed create starts pending', asked.code === 'needs-decision' && asked.decision.autoRunAllowed === true)
   clockNow = START + 121000
-  await rig.api.snapshot(PROJECT, { full: false })
+  await Promise.all([rig.api.snapshot(PROJECT, { full: false }), rig.api.metadata(PROJECT), rig.action('decisionList')])
+  check('S2 polling cannot create a card', (await rig.action('board')).tasks.length === 0)
+  const late = await rig.action('decisionAnswer', { decisionId: asked.decision.id, option: 'cancel' })
+  check('S2 late user input does not consume the safe default', late.code === 'decision-expired')
+  await rig.settle()
+  await rig.settle()
   const board = await rig.action('board')
-  check('S2 the 120s default applies through the snapshot sweep', board.tasks.length === 1 && board.tasks[0].title === 'Timed card', JSON.stringify(board.tasks.map((task) => task.title)))
+  check('S2 the 120s default applies only once through dispatch', board.tasks.length === 1 && board.tasks[0].title === 'Timed card', JSON.stringify(board.tasks.map((task) => task.title)))
   check('S2 the Agent is told the default was applied', messages(agents).some((text) => text.indexOf('timed out') >= 0 && text.indexOf('created') >= 0), JSON.stringify(messages(agents)))
   const listed = await rig.action('decisionList', { decisionStatus: 'all' })
   check('S2 the expired record names its default resolution', listed.decisions[0].status === 'expired' && listed.decisions[0].resolution.option === 'create' && listed.decisions[0].resolution.via === 'timeout', JSON.stringify(listed.decisions[0]))
@@ -242,7 +247,7 @@ function postHttpAction(byPath, body) {
   // The 300s default is hold: the sweep records it and never dispatches.
   const timed = await rig.api.perform('start', {}, agentContext(rig, 'starter'))
   clockNow = START + 301000
-  await rig.api.snapshot(PROJECT, { full: false })
+  await rig.settle()
   const afterTimeout = await rig.action('board')
   check('S3 the start timeout leaves dispatch paused', afterTimeout.dispatch.state === 'paused', JSON.stringify(afterTimeout.dispatch))
   const listed = await rig.action('decisionList', { decisionStatus: 'all' })
@@ -345,7 +350,7 @@ function postHttpAction(byPath, body) {
 
   // The timeout keeps the card open.
   clockNow = START + 121000
-  await rig.api.snapshot(PROJECT, { full: false })
+  await rig.settle()
   const untouched = await rig.action('get', { id: root.id })
   check('S6 the 120s default is 返回 and cancels nothing', untouched.task.status === 'pending', String(untouched.task.status))
 
@@ -455,7 +460,7 @@ function postHttpAction(byPath, body) {
   await userCreate(rig, { title: 'Timeout child', dependsOn: [root.id] })
   const asked = await rig.api.perform('delete', { id: root.id }, agentContext(rig, 'timer-delete'))
   clockNow = START + 121000
-  await rig.api.snapshot(PROJECT, { full: false })
+  await rig.settle()
   const board = await rig.action('board')
   check('S9 the delete timeout keeps the card and its dependents', board.tasks.length === 2, JSON.stringify(board.tasks.map((task) => task.id)))
   const listed = await rig.action('decisionList', { decisionStatus: 'all' })
@@ -467,7 +472,7 @@ function postHttpAction(byPath, body) {
   const choose = await rig.action('decisionAnswer', { decisionId: again.decision.id, option: 'delete', confirm: 'DELETE' })
   check('S9 删除 opens the second stage', choose.ok === true && choose.applied.next !== null, JSON.stringify(choose.applied))
   clockNow = START + 400000
-  await rig.api.snapshot(PROJECT, { full: false })
+  await rig.settle()
   const after = await rig.action('board')
   check('S9 the dependency-tree timeout never deletes', after.tasks.length === 2, JSON.stringify(after.tasks.map((task) => task.id)))
   const all = await rig.action('decisionList', { decisionStatus: 'all' })
@@ -543,7 +548,7 @@ function postHttpAction(byPath, body) {
 // decisionId, the decision view and a next step. A repeated identical call is
 // the SAME pending question: it never queues a second decision or a second card.
 {
-  const { rig } = freshRig()
+  const { rig } = freshRig({ taskAgents: createFakeTaskAgents({ children: ['session-contract'] }) })
   const card = await userCreate(rig, { title: 'Contract card' })
   const ctx = agentContext(rig, 'contract')
 

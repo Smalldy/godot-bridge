@@ -63,8 +63,8 @@ export function createLifecycleActions(deps) {
       context,
     )
     if (result.ok === true) {
-      const released = locks.releaseTask(state.memory.locks, id)
-      if (released.ok === true) state.memory.locks = released.locks
+      const released = locks.releaseTask(state.locksFor(projectPath).locks, id)
+      if (released.ok === true) state.locksFor(projectPath).locks = released.locks
       // T-183: dispose the worker/reviewer/tester of the card as one set.
       await releaseStageRoster(priorTask, 'cancelled')
       // T-131: a cancelled investigation's scratch checkout and probes are
@@ -143,8 +143,8 @@ export function createLifecycleActions(deps) {
       context,
     )
     if (result.ok === true) {
-      const released = locks.releaseTask(state.memory.locks, id)
-      if (released.ok === true) state.memory.locks = released.locks
+      const released = locks.releaseTask(state.locksFor(projectPath).locks, id)
+      if (released.ok === true) state.locksFor(projectPath).locks = released.locks
       // T-183: block can interrupt a card in reviewing/testing too; dispose every
       // stage child so no reviewer/tester keeps running behind a blocked card.
       await releaseStageRoster(priorTask, 'blocked')

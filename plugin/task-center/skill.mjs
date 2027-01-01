@@ -29,24 +29,10 @@ export const SKILL_RESOURCE_DIR = fileURLToPath(new URL('./skills/', import.meta
 /** The resources a model may read after loading the init skill. */
 export const SKILL_RESOURCE_FILES = ['cards.md', 'run.md', 'gates.md', 'reference.md']
 
-/** The always-on hard rules: five of them, and nothing else. */
-export const SYSTEM_RULES_NAME = 'godot-bridge:task-center-rules'
-
-export const SYSTEM_RULES_TEXT = [
-  'TASK CENTER (godot-bridge) - 5 条硬规则，任何时候都不能忘：',
-  '1) 用任务中心的第一动作用 `onboard`（action: "onboard"）：它解析并绑定项目、返回 brief 和一个 next；不要自己用 openProject+board 拼接入。任务中心不再有 Team，缺团队不是拒绝码。',
-  '2) create/start/reopen/delete/cancel 先问用户：返回 needs-decision（start 用 needs-consent，带 waitForUser:true、retryable:false、decisionId）不是失败：必须停下等面板答复，绝不能重试 create，也不要自己开派发。',
-  '3) 评审/测试结论只能由对应阶段的 agent 给出：approveReview/requestChanges 归 reviewer，passTest/failTest 归 tester。合并与拒绝合并是用户/宿主动作，没有 merger agent。',
-  '4) 任务工作只在该任务自己的 git worktree 里做，绝不直接 commit/push 到 target。',
-  '5) 不要手改 .agents/tasks.json：所有改动走 task_center 动作（或面板）。',
-  '需要工作流、动作矩阵和拒绝码时，先用 skill 工具加载 ' + SKILL_NAME + '。',
-].join(' ')
-
 // Role gates, not an action list: every name is filtered against the registry
 // passed to buildReferenceContent, so an action removed from api.mjs cannot linger.
 const REVIEW_ACTIONS = ['approveReview', 'requestChanges']
 const TEST_ACTIONS = ['passTest', 'failTest']
-const HARNESS_ACTIONS = ['harnessStart', 'harnessStop', 'harnessRestart', 'harnessStatus', 'harnessSmoke']
 const MERGE_ACTIONS = ['mergeRequest', 'rejectMerge']
 const OWNER_ACTIONS = ['submit', 'refreshMerge']
 
@@ -107,7 +93,7 @@ export function buildInitContent(options) {
   return [
     '# 任务中心入口（godot-bridge）',
     '',
-    '动作只通过 `task_center` 工具发起（面板同一套 API）。',
+    '只用 `task_center` 操作。勿改 `.agents/tasks.json`，在任务 worktree 工作，勿直接提交到 target。',
     '',
     '## 你是谁：根 Agent',
     '',
@@ -204,7 +190,7 @@ export function buildReferenceContent(options) {
   const readOnly = readActions.filter((action) => userOnlyActions.indexOf(action) < 0)
   const writable = agentActions.filter((action) => readActions.indexOf(action) < 0)
   const review = known(REVIEW_ACTIONS)
-  const tester = known(TEST_ACTIONS).concat(known(HARNESS_ACTIONS))
+  const tester = known(TEST_ACTIONS)
   const merger = known(MERGE_ACTIONS)
   const owner = known(OWNER_ACTIONS)
 

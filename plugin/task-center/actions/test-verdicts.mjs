@@ -208,7 +208,7 @@ export function createTestVerdictActions(deps) {
     if (action === 'failTest' && candidateWorkflow && hasCandidate) {
       const discardStarted = Date.now()
       const boundedDiscard = await boundedAwait(
-        () => serialised(() => merger.discardCandidate(result.task, projectPath, { worktreeRoot: worktreeRootOf(read.board) })),
+        () => serialised(() => merger.discardCandidate(result.task, projectPath, { worktreeRoot: worktreeRootOf(read.board) }), deps.targetKey(projectPath, result.task)),
         actionTimeoutMs,
       )
       if (boundedDiscard.timedOut === true) actionTimeoutFailure('failTest discard candidate', id, discardStarted)

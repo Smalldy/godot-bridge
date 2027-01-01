@@ -2,12 +2,12 @@
 
 ## 动作矩阵
 
-**只读（并发安全）**：`board`、`list`、`get`、`locks`、`harnessStatus`、`decisionList`。
-**可写（模型侧）**：`create`、`update`、`delete`、`start`、`pause`、`tick`、`submit`、`report`、`approveReview`、`requestChanges`、`passTest`、`failTest`、`mergeRequest`、`refreshMerge`、`rejectMerge`、`harnessStart`、`harnessStop`、`harnessRestart`、`harnessSmoke`、`cancelStartRequest`、`cancel`、`reopen`、`block`、`unblock`、`retry`、`openProject`、`onboard`、`decisionAnswer`。
+**只读（并发安全）**：`board`、`list`、`get`、`locks`、`decisionList`。
+**可写（模型侧）**：`create`、`update`、`delete`、`start`、`pause`、`tick`、`submit`、`report`、`approveReview`、`requestChanges`、`passTest`、`failTest`、`mergeRequest`、`refreshMerge`、`rejectMerge`、`cancelStartRequest`、`cancel`、`reopen`、`block`、`unblock`、`retry`、`openProject`、`onboard`、`decisionAnswer`。
 
 - `pause` 暂停/恢复**派发器**（同面板开关），不是单张卡；`start` 是申请。`tick` 立即跑一轮 settle，排查“为什么没派发”。
 - 归属：`submit`、`refreshMerge` 仅 assignee / 用户。
-- 仅评审：`approveReview`、`requestChanges`；仅测试：`passTest`、`failTest`、`harnessStart`、`harnessStop`、`harnessRestart`、`harnessStatus`、`harnessSmoke`。
+- 仅评审：`approveReview`、`requestChanges`；仅测试：`passTest`、`failTest`。
 - 仅用户（工具不暴露，agent 调用报 `user-only`）：`settings`、`rolesList`、`rolesPreview`、`rolesCreate`、`rolesUpdate`、`rolesDelete`、`rolesBind`、`rolesReset`、`skillsCatalog`、`approveStart`、`rejectStart`、`worktreesCleanup`、`decisionPolicy`。
 
 ## 读模型（一次读一个契约）
@@ -48,4 +48,4 @@
 
 ## 角色分组
 
-评审 `approveReview`、`requestChanges`；测试 `passTest`、`failTest`、`harnessStart`、`harnessStop`、`harnessRestart`、`harnessStatus`、`harnessSmoke`；归属 `submit`、`refreshMerge`。
+评审 `approveReview`、`requestChanges`；测试 `passTest`、`failTest`；归属 `submit`、`refreshMerge`。

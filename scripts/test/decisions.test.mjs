@@ -268,15 +268,18 @@ for (const dead of ['ROLE_PROVISION_TIMEOUT_MS', 'DECISION_EVENT_KEYS']) {
   check('the panel snapshot carries the pending queue field', Array.isArray(snapshot.decisions) && snapshot.decisions.length === 0 && snapshot.decisionsError === null, JSON.stringify(snapshot.decisions))
 }
 
-// ── the snapshot sweeps deadlines so a panel poll can trigger the default ────
+// Polling never commits an expiry, even after the deadline.
 {
   const rig = freshRig()
   await rig.api.decisions.request(PROJECT, createInput({ id: 'DEC-10', timeoutMs: 1000 }), {})
   clockNow = START + 3000
   const snapshot = await rig.api.snapshot(PROJECT, { full: false })
-  check('a snapshot poll expires the due request', Array.isArray(snapshot.decisions) && snapshot.decisions.length === 0, JSON.stringify(snapshot.decisions))
+  check('a snapshot poll leaves the due request pending', snapshot.decisions[0]?.status === 'pending')
+  const listed = await rig.action('decisionList', {})
+  check('a list poll leaves the revision alone', listed.decisionRevision === snapshot.decisionRevision && listed.applied.length === 0)
+  await rig.settle()
   const stored = JSON.parse(rig.fs.files.get(decisionsPath(PROJECT)).text)
-  check('the poll persisted the timeout default', stored.requests[0].status === 'expired' && stored.requests[0].resolution.option === 'create', JSON.stringify(stored.requests[0]))
+  check('dispatch persisted the timeout default', stored.requests[0].status === 'expired' && stored.requests[0].resolution.option === 'create', JSON.stringify(stored.requests[0]))
 }
 
 // ── T-235: the queue's shared decisionRevision ──────────────────────────────

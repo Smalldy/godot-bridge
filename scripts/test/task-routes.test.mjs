@@ -1008,15 +1008,15 @@ function seedManyCards(rig, count) {
 
   // Skipping the board write must not let a FILE lock lapse: locks live in host
   // memory, so they stay renewed even when the board is not touched.
-  beatRig.state.memory.locks = { 'scripts/a.gd': { path: 'scripts/a.gd', taskId: 'T-1', agent: 'worker-t-238', since: isoAt(clock.at - 1000), leaseUntil: isoAt(clock.at + 1000) } }
+  beatRig.state.locksFor(beatRig.project).locks = { 'scripts/a.gd': { path: 'scripts/a.gd', taskId: 'T-1', agent: 'worker-t-238', since: isoAt(clock.at - 1000), leaseUntil: isoAt(clock.at + 1000) } }
   await beat()
-  const keptLock = beatRig.state.memory.locks['scripts/a.gd']
+  const keptLock = beatRig.state.locksFor(beatRig.project).locks['scripts/a.gd']
   check(
     'T-238 a skipped board write still renews the in-memory file lock',
     boardWrites === 0 && applies === 0 && keptLock !== undefined && Date.parse(keptLock.leaseUntil) === clock.at + TTL_MS,
     JSON.stringify({ writes: boardWrites, lease: keptLock === undefined ? null : keptLock.leaseUntil, expected: isoAt(clock.at + TTL_MS) }),
   )
-  beatRig.state.memory.locks = {}
+  beatRig.state.locksFor(beatRig.project).locks = {}
 
   // Inside the window: exactly one write, the full TTL, the activity stamp.
   clock.at += 30 * 60 * 1000 // 25 minutes left now

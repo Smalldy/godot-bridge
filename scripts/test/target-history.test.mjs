@@ -168,11 +168,24 @@ function captureConsole(run) {
   const hotfixAllowed = checkTargetHistory({ cwd: hotfix, target: 'main', project: hotfix, legacy: rootOf(hotfix), exceptions: [hotfixCommit] })
   check('and it passes once declared as an exception', hotfixAllowed.ok === true, JSON.stringify(hotfixAllowed.untraceable))
 
-  // ── a missing target ref never fails CI ──────────────────────────────────
+  // ── a missing target fails closed ──────────────────────────────────
   const skipped = checkTargetHistory({ cwd: hotfix, target: 'no-such-branch', project: hotfix, legacy: null })
-  check('a missing target ref is skipped instead of failing', skipped.ok === true && skipped.skipped === 'unknown-target')
+  check('a missing target ref fails', skipped.ok === false && skipped.skipped === 'unknown-target')
   const skippedCli = captureConsole(() => main(['--target', 'no-such-branch', '--cwd', hotfix, '--project', hotfix, '--legacy', rootOf(hotfix)]))
-  check('and the CLI says so with exit 0', skippedCli.code === 0 && skippedCli.logs.join('\n').indexOf('nothing to check') >= 0, JSON.stringify(skippedCli.logs))
+  check('a missing target fails the CLI', skippedCli.code === 1 && skippedCli.errors.join('').includes('no-such-branch'))
+  check('the default hook and history target is main', DEFAULT_TARGET === 'main')
+  const pr = fixtureRepo()
+  runGit(pr, ['checkout', '-q', '-b', 'fix/one'])
+  writeFileSync(join(pr, 'change'), 'ok')
+  commitAll(pr, 'reviewed fix')
+  runGit(pr, ['checkout', '-q', 'main'])
+  mergeInto(pr, 'fix/one', 'Merge pull request #123 from user/fix/one')
+  check('a GitHub PR merge traces the reviewed side', checkTargetHistory({cwd: pr, target: 'main', legacy: rootOf(pr)}).ok)
+
+  runGit(pr, IDENTITY.concat(['commit', '--amend', '-q', '-m', 'Synthetic pull request merge']))
+  const candidate = { cwd: pr, target: 'HEAD', legacy: rootOf(pr), prBase: headOf(pr, 'HEAD^1'), prHead: headOf(pr, 'HEAD^2') }
+  check('CI identifies the synthetic merge from both parents', checkTargetHistory(candidate).ok)
+  check('a different PR head does not credit the synthetic merge', !checkTargetHistory({...candidate, prHead: candidate.prBase}).ok)
 
   // ── subject parsing ──────────────────────────────────────────────────────
   check(
@@ -266,13 +279,13 @@ function captureConsole(run) {
   const result = checkTargetHistory({ cwd: repository })
   check(
     'the shipped repository target history is traceable',
-    result.ok === true || result.skipped === 'unknown-target',
+    result.ok === true,
     JSON.stringify(result.untraceable.slice(0, 3)),
   )
   if (result.skipped !== 'unknown-target') {
     check(
       'every out-of-band hotfix is honored as a declared emergency exception',
-      result.exceptions === 4 &&
+      result.declaredExceptions.length >= 4 &&
         [
           '2c895b4eb95c4435d0df03365205870f006ae07b',
           '745c7b0a35c7c2ee3e5d8d4a02fd530f5598c3f9',

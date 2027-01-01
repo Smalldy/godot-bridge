@@ -31,3 +31,14 @@ const missing = createAgentRegistry({ get() { return undefined } })
 assert.equal(missing.available, false)
 assert.equal(missing.taskAgentsFor('root'), null)
 console.log('PASS  agent registry resolves the exact root and lists its children')
+
+assert.equal(registry.taskAgentsFor('root'), forTask)
+const replacement = { id: 'root', name: 'new lead' }
+subagents.rootOf = () => replacement
+const renewed = registry.taskAgentsFor('root')
+assert.notEqual(renewed, forTask)
+await renewed.startWorker(task, 'new brief')
+assert.equal(calls.at(-1).parent, replacement)
+subagents.rootOf = () => null
+assert.equal(registry.taskAgentsFor('root'), null)
+assert.deepEqual(registry.roots(), [])

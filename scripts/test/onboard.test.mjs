@@ -514,7 +514,7 @@ function spawnCalls(team) {
     const rig = onboardRig({ board: boardOf({ tasks: [runningCard()] }), roles: 'auto' })
     markSession(rig, OLD, OLD_STALE)
     const seededLock = acquireLocks(emptyLocks(), ['scripts/live.gd'], { taskId: 'T-6' }, NOW_MS, 60 * 60 * 1000)
-    rig.state.memory.locks = seededLock.locks
+    rig.state.locksFor(rig.project).locks = seededLock.locks
     const first = (await rig.onboard()).onboard
     check('T-153 a stale owning session with a dead executor offers takeover', first.stage === 'handoff' && first.next.code === 'takeover-active-tasks' && first.handoff.eligibility.takeover.ok === true && first.handoff.sessions.filter((entry) => entry.sessionId === OLD)[0].status === 'stale', JSON.stringify({ next: first.next && first.next.code, eligibility: first.handoff && first.handoff.eligibility })
     )
@@ -524,8 +524,8 @@ function spawnCalls(team) {
     const board = boardJson(rig.fs, rig.project)
     const after = board.tasks.filter((task) => task.id === 'T-6')[0]
     check('T-153 takeover re-owns the running card, releases the stale claim and keeps attempts/worktree/commit', taken.ok === true && after.ownerSession === NEW && after.status === 'pending' && after.assignee === null && after.leaseUntil === null && after.attempts === 2 && after.worktree === 'C:/ws/.worktrees/T-6-2' && after.branch === 'task/T-6-2' && after.commit === 'head-6', JSON.stringify({ owner: after.ownerSession, status: after.status, attempts: after.attempts, worktree: after.worktree, commit: after.commit }))
-    const held = Object.values(rig.state.memory.locks).filter((lock) => String(lock.taskId) === 'T-6')
-    check('T-153 takeover releases the stale write locks', held.length === 0, JSON.stringify(rig.state.memory.locks))
+    const held = Object.values(rig.state.locksFor(rig.project).locks).filter((lock) => String(lock.taskId) === 'T-6')
+    check('T-153 takeover releases the stale write locks', held.length === 0, JSON.stringify(rig.state.locksFor(rig.project).locks))
     check('T-153 the takeover reports exactly the lock paths it released', taken.onboard.takeover !== null && taken.onboard.takeover.releasedLocks.indexOf('scripts/live.gd') >= 0, JSON.stringify(taken.onboard.takeover && taken.onboard.takeover.releasedLocks))
     const audit = (after.history || []).filter((row) => row.fromSession === OLD && row.toSession === NEW)[0]
     check('T-153 takeover writes an audit row (sessions, reason, executor/lock actions)', audit !== undefined && audit.reason === 'old session gone' && audit.by === '@lead' && typeof audit.executorAction === 'string' && audit.executorAction.indexOf('retired') >= 0 && typeof audit.lockAction === 'string', JSON.stringify(audit))
@@ -539,7 +539,7 @@ function spawnCalls(team) {
     const rig = onboardRig({ board: boardOf({ tasks: [runningCard()] }), agents: bothAgents, taskAgents: taskAgents })
     markSession(rig, OLD, OLD_STALE)
     const seededLock = acquireLocks(emptyLocks(), ['scripts/live.gd'], { taskId: 'T-6' }, NOW_MS, 60 * 60 * 1000)
-    rig.state.memory.locks = seededLock.locks
+    rig.state.locksFor(rig.project).locks = seededLock.locks
     const first = (await rig.onboard()).onboard
     check('T-153 a live executor blocks takeover and onboarding answers read-only join', first.stage === 'handoff' && first.next.code === 'join-project-read-only' && first.handoff.eligibility.takeover.ok === false && first.handoff.eligibility.takeover.blockedBy.some((entry) => entry.taskId === 'T-6' && entry.reason === 'executor-alive'), JSON.stringify({ next: first.next && first.next.code, blocked: first.handoff && first.handoff.eligibility }))
     const refused = await rig.api.perform('onboard', { handoff: { decision: 'takeover', confirm: true } }, rig.context)

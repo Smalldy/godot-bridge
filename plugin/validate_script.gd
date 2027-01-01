@@ -34,6 +34,10 @@ func _initialize():
 	# CACHE_MODE_IGNORE forces a fresh parse/analyze/compile pass instead of
 	# reusing whatever ResourceCache entry autoload bootstrap may have left
 	# behind for this same path, so we always check the current file content.
-	ResourceLoader.load(target, "GDScript", ResourceLoader.CACHE_MODE_IGNORE)
-
-	quit()
+	var script = ResourceLoader.load(target, "GDScript", ResourceLoader.CACHE_MODE_IGNORE)
+	if script == null or not script is GDScript or script.reload() != OK:
+		printerr("SCRIPT ERROR: Cannot compile " + target)
+		quit(1)
+		return
+	print("GB_SCRIPT_VALID")
+	quit(0)

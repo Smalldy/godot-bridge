@@ -2,6 +2,10 @@
 
 # godot-bridge — architecture
 
+One DSH package exposes two rows. `task-center/index.mjs` dynamically loads `runtime.mjs` according to `taskCenterEnabled`. Cordis mounts and disposes the task component. When disabled, the row retains its config listener and the client skips task store creation.
+
+`project-files.mjs` owns conditional writes and retries, `project-config.mjs` transforms text, and `headless.mjs` manages batch processes. The task center validates one handler per public action in `actions/registry.mjs`. Dispatch and maintenance share the project leader lease. Snapshots project active locks without mutating them.
+
 ## Why this exists
 
 [godot-mcp](https://github.com/tugcantopaloglu/godot-mcp) is an MCP server (stdio JSON-RPC) wrapping three layers of real work:
@@ -42,6 +46,8 @@ All tools return the game's response JSON verbatim (canonical value validated ag
 
 ## The task center (the second component row)
 
+`api.mjs` wires action handlers. `snapshot.mjs` and `project-scope.mjs` build read responses. `decision-requests.mjs`, `decision-executor.mjs` and `stage-decisions.mjs` handle requests, outcomes and stage timeouts respectively. Dispatch processes expired decisions. Polling never applies defaults. `maintenance.mjs` coalesces concurrent passes per project and coordinates `recovery.mjs`, `archive-service.mjs` and `merge-queue.mjs`.
+
 The same package mounts a second Loader row through `cordis.patch.yml`:
 
 ```yaml
@@ -62,7 +68,7 @@ The action vocabulary lives in `actions/registry.mjs`; handlers are in `actions/
 - Every read validates and normalises: a future version is refused rather than downgraded; duplicate or malformed ids are refused; a v1 board migrates on read (its old statuses collapse into the current vocabulary, `blockedBy` becomes `dependsOn`, and a stale claim is released because the process that held it is gone).
 - Concurrency is three layers: an in-process promise chain per path, `replaceIfVersion` (FsVersion CAS) across processes, and on `FS_STALE_VERSION` a re-read that re-applies the mutation (not its previous result), up to three attempts.
 - Writes use a sandbox policy rooted at the project directory, so a board outside the session workspace is still writable.
-- `<project>/.agents/roles.json` holds the role profiles (see **Roles**) and `<project>/.agents/test-harness.json` the machine-local harness paths (see the README). Both are optional project-local runtime files.
+- `<project>/.agents/roles.json` stores the role profiles.
 
 ### Phase machine
 
@@ -160,23 +166,23 @@ A task walks exactly one machine: `pending → running → reviewing → testing
 
 ### Branch protection
 
-The task center is the only way work reaches the protected target branch (`feat/task-center-v2`). `scripts/check-target-history.mjs` (`npm run check:target`, also part of `npm run check`) walks the target history and explains every **non-merge** commit by one of three sources:
+The default target is `main`. `scripts/check-target-history.mjs` (`npm run check:target`, also part of `npm run check`) walks the target history and explains every **non-merge** commit by one of three sources:
 
-1. a merge of a `task/<id>-<n>`, `test/<id>` or `merge/<id>` branch — the commit arrived on the side of that merge;
+1. a GitHub PR merge or a merge of a `task/<id>-<n>`, `test/<id>` or `merge/<id>` branch — the commit arrived on the side of that merge;
 2. a task in `<project>/.agents/tasks.json` that is `done` **and** merged, whose recorded commit (or merge head) is that commit;
 3. an **emergency exception** declared in the script (`EMERGENCY_EXCEPTIONS`), which must name the reason and the task cards that retro-cover it.
 
-Anything else is reported with its hash and subject and the check exits non-zero. History before the recorded `LEGACY_UP_TO` commit predates the policy — it is reported as skipped, never rewritten, and the guard protects every commit after it. A missing target ref (shallow CI checkout) is reported and skipped instead of failing.
+Anything else is reported with its hash and subject and the check exits non-zero. The pre-policy legacy range and the nine reviewed site commits ending at e9c34db are recorded separately. A missing target fails the check.
 
 **Emergency hotfix process.** An out-of-band fix may reach the target with `TASK_CENTER_MERGE=1`; doing so requires all three of: a retro task card covering the fix (with a regression test), a CHANGELOG entry naming the commits, and an `EMERGENCY_EXCEPTIONS` entry with the reason and card ids. The two merge-queue hotfixes are recorded that way: `1695506` (the merge) and `2c895b4` (the fix — idempotent candidate merging and bounded git subprocesses), covered retroactively by T-30's regression tests and the bounded host-action path the watchdog enforces.
 
 **Local hook.** `node scripts/setup-hooks.mjs` writes `.githooks/pre-commit` and sets `core.hooksPath=.githooks`, so a direct commit on the target is refused with a pointer at the task center; `TASK_CENTER_MERGE=1` is the explicit bypass, and a detached HEAD is not attributed to the target. The hook only reads the current branch, so it never interferes with task branches or with the host's merge flow.
 
-**Known limitations.** The guard recognises merge subjects of the `Merge branch '<branch>' ...` and `Merge <branch>: ...` form the task center writes; a hosting-provider wording (for example `Merge pull request #N from ...`) would not identify the side branch, so such a merge shows up as untraceable commits and needs an exception until the parser learns the wording. A missing target ref (shallow CI checkout) is reported and skipped rather than failed, so a CI job should keep or fetch the target ref and treat a skip as a signal that protection was not exercised. `npm run hooks:install` writes `.githooks/` inside the repository while that directory stays untracked by design: add it to `.gitignore`, or commit it if the team wants the hook shared.
+**History checks** recognize normal two-parent GitHub PR merges and task merges. CI checks HEAD and uses the base and head IDs of the PR for synthetic merge commits. Squash and rebase merges lose the side branch and require separate traceability. Keep the full history available in CI.
 
 ### Isolated DSH harness
 
-The tester (or the user) can drive a disposable DSH instance through `harnessStart` / `harnessStatus` / `harnessSmoke` / `harnessRestart` / `harnessStop`. It gets its own `DSH_HOME`, profile, free port and project copy, installs the candidate plugin there and proves the page, health, plugin row and task-center routes answer — never touching the production profile, session or port. A version mismatch (or an unverifiable version) fails the smoke; an unreachable instance reports `health-timeout` with the last health state and log tail. Configuration and the real smoke transcript are in the README.
+The developer test manager lives in `scripts/lib/harness.mjs`. Configure the local DSH source with `DSH_TEST_HARNESS_SOURCE` or `dshSource` in `.agents/test-harness.json`. Packages exclude the manager and the default tool omits `harness*` actions.
 
 ### Boundaries
 

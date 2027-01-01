@@ -43,8 +43,8 @@ export function createReportAction(deps) {
       context,
     )
     if (result.ok !== true) return result
-    const released = locks.releaseTask(state.memory.locks, id)
-    if (released.ok === true) state.memory.locks = released.locks
+    const released = locks.releaseTask(state.locksFor(projectPath).locks, id)
+    if (released.ok === true) state.locksFor(projectPath).locks = released.locks
     // The full markdown keeps the UNTRUNCATED body the caller sent; the board
     // keeps the bounded copy.
     const written = await writeReportFile(projectPath, task, {

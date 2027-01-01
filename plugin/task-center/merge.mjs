@@ -25,7 +25,7 @@ import { HOST_ACTION_TIMEOUT_MS, nextTestGeneration, normaliseVerify } from './s
 // T-201: merge results are card transitions, not merge-record writes.
 import { MERGE_OUTCOMES, enterState, isMergeEligible, transition } from './state-machine.mjs'
 
-export const DEFAULT_VERIFY_COMMAND = 'npm run verify'
+export const DEFAULT_VERIFY_COMMAND = null
 
 /**
  * T-156: the script-like paths a verify command mentions. The fingerprint hashes
@@ -206,7 +206,7 @@ export function formatVerificationOutput(command, code, result) {
  *
  * @param options.git - a `createGit` result. Null means the profile cannot merge.
  * @param options.verify - async ({ cwd, command, task }) -> { code, stdout, stderr }.
- * @param options.verifyCommand - defaults to `npm run verify`.
+ * @param options.verifyCommand - optional fallback for tasks without a verification command.
  * @param options.now - clock injection for tests.
  */
 export function createMerger(options) {
@@ -348,9 +348,11 @@ async function discardIntegration(projectPath, integrationPath, mergeBranch) {
 
   async function runVerification(checkout, task) {
     if (verify === null) return { ok: false, output: 'no verification runner is configured for this profile' }
+    const command = task.verify?.command || verifyCommand
+    if (!command) return { ok: false, output: 'no verification command configured' }
     let result = null
     try {
-      result = await verify({ cwd: checkout, command: verifyCommand, task: task })
+      result = await verify({ cwd: checkout, command, task })
     } catch (error) {
       return { ok: false, output: 'verification runner threw: ' + String((error && error.message) || error) }
     }
@@ -359,7 +361,7 @@ async function discardIntegration(projectPath, integrationPath, mergeBranch) {
     }
     const code = Number.isFinite(result.code) ? Math.floor(result.code) : null
     if (code === null) return { ok: false, output: 'verification runner returned no exit code' }
-    return { ok: code === 0, output: formatVerificationOutput(verifyCommand, code, result) }
+    return { ok: code === 0, output: formatVerificationOutput(command, code, result) }
   }
 
   /**

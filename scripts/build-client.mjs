@@ -304,6 +304,15 @@ const taskFormWrapper =
   '\t\t\t\t})\n' +
   '\t\t\t})()\n'
 const settingsForm = read('views/settings-form.cjs')
+const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+const updateRepo = /github\.com[/:]([^/]+\/[^/.#]+)/.exec(manifest.repository?.url || manifest.repository || '')?.[1] || 'Smalldy/godot-bridge'
+const engineSettings = read('views/engine-settings.cjs')
+const engineModule = `const engineConfig = ${JSON.stringify({ version: manifest.version, updateRepo })}
+const { createEngineSection, engineCopy, createTaskCenterSwitch } = (() => {
+const module = { exports: {} }
+${engineSettings}
+return module.exports
+})()`
 const settingsFormWrapper =
   '\t\t\tconst SettingsForm = (function () {\n' +
   '\t\t\t\tconst module = { exports: {} }\n' +
@@ -312,6 +321,8 @@ const settingsFormWrapper =
   '\n\t\t\t\t})(module, module.exports)\n' +
   '\t\t\t\tconst factory = module.exports.createSettingsForm\n' +
   '\t\t\t\treturn factory({\n' +
+  '\t\t\t\t\tcreateEngineSection,\n' +
+  '\t\t\t\t\t...engineConfig,\n' +
   '\t\t\t\t\tReact: React,\n' +
   '\t\t\t\t\th: h,\n' +
   '\t\t\t\t\tstore: store,\n' +
@@ -462,26 +473,27 @@ const taskCenterWrapper =
   '\t\t\t\t\tstore: store,\n' +
   '\t\t\t\t})\n' +
   '\t\t\t})()\n'
-const viewsCore = read('30-views-core.part')
-  .replace(/\t+\/\* TASK_CARD_MODULE \*\//, taskCardWrapper)
-  .replace(/\t+\/\* COLUMN_MODULE \*\//, columnWrapper)
-  .replace(/\t+\/\* BOARD_MODULE \*\//, boardWrapper)
-
-const bundle =
-  read('00-head.part') +
-  selectorWrapper +
-  read('15-client-state.part') +
-  storeWrapper +
-  agentSidebarWrapper +
-  VIEW_PARTS.map((name) => {
-    if (name === '30-views-core.part') return viewsCore
-    if (name === '32-views-roles.part') return read(name).replace(/\t+\/\* ROLE_CREATE_FORM_MODULE \*\//, roleCreateFormWrapper).replace(/\t+\/\* ROLES_EDITOR_MODULE \*\//, rolesEditorWrapper).replace(/\t+\/\* ROLES_VIEW_MODULE \*\//, rolesViewWrapper).replace(/\t+\/\* STATUS_VIEW_MODULE \*\//, statusViewWrapper)
-    if (name === '34-views-detail.part') return read(name).replace(/\t+\/\* DETAIL_VIEW_MODULE \*\//, detailViewWrapper)
-    if (name === '35-views-forms.part') return read(name).replace(/\t+\/\* TASK_FORM_MODULE \*\//, taskFormWrapper).replace(/\t+\/\* SETTINGS_FORM_MODULE \*\//, settingsFormWrapper).replace(/\t+\/\* SETTINGS_PAGE_MODULE \*\//, settingsPageWrapper).replace(/\t+\/\* PROJECT_FORM_MODULE \*\//, projectFormWrapper)
-    if (name === '36-views-shell.part') return read(name).replace(/\t+\/\* GLYPH_MODULE \*\//, glyphWrapper).replace(/\t+\/\* TASK_CENTER_MODULE \*\//, historyViewWrapper + decisionModalWrapper + taskCenterWrapper).replace(/\t+\/\* DECISION_OVERLAY_MODULE \*\//, decisionOverlayWrapper)
-    return read(name)
-  }).join('').replace(/\t+\/\* DONE_ALL_MODULE \*\//, doneAllWrapper) +
-  read('40-tail.part')
+const slots = {
+  TASK_CARD: taskCardWrapper, COLUMN: columnWrapper, BOARD: boardWrapper,
+  ROLE_CREATE_FORM: roleCreateFormWrapper, ROLES_EDITOR: rolesEditorWrapper,
+  ROLES_VIEW: rolesViewWrapper, STATUS_VIEW: statusViewWrapper,
+  DETAIL_VIEW: detailViewWrapper, TASK_FORM: taskFormWrapper,
+  SETTINGS_FORM: settingsFormWrapper, SETTINGS_PAGE: settingsPageWrapper,
+  PROJECT_FORM: projectFormWrapper, GLYPH: glyphWrapper,
+  TASK_CENTER: historyViewWrapper + decisionModalWrapper + taskCenterWrapper,
+  DECISION_OVERLAY: decisionOverlayWrapper, DONE_ALL: doneAllWrapper,
+}
+const remaining = new Map(Object.entries(slots))
+const views = VIEW_PARTS.map(read).join('').replace(/\t+\/\* ([A-Z_]+)_MODULE \*\//g, (_, key) => {
+  if (!remaining.has(key)) throw Error('Unknown or duplicate client slot: ' + key)
+  remaining.delete(key)
+  return slots[key]
+})
+if (remaining.size) throw Error('Missing client slots: ' + [...remaining.keys()].join(', '))
+const head = read('00-head.part')
+if (head.split('/* ENGINE_SETTINGS_MODULE */').length !== 2) throw Error('Expected one engine settings slot')
+const bundle = head.replace('/* ENGINE_SETTINGS_MODULE */', () => engineModule) + selectorWrapper + read('15-client-state.part') +
+  storeWrapper + agentSidebarWrapper + views + read('40-tail.part')
 
 const check = process.argv.indexOf('--check') >= 0
 if (check) {

@@ -101,8 +101,8 @@ export function createTaskAdminActions(deps) {
       context,
     )
     if (result.ok !== true) return result
-    const released = locks.releaseTask(state.memory.locks, id)
-    if (released.ok === true) state.memory.locks = released.locks
+    const released = locks.releaseTask(state.locksFor(projectPath).locks, id)
+    if (released.ok === true) state.locksFor(projectPath).locks = released.locks
     return ok({ deleted: id, events: result.events })
   }
 

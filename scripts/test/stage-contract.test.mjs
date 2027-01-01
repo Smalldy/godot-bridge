@@ -3,6 +3,7 @@
 // every check here is a plain function call with no board or git.
 
 import assert from 'node:assert/strict'
+import { normaliseVerification, validateVerification } from '../../plugin/task-center/schema.mjs'
 import {
   ARTIFACT_KEY_HUNKS_MAX,
   REVIEW_RECORD_MAX_BYTES,
@@ -229,6 +230,23 @@ check('the tester must execute every probe the artifact declares', () => {
   assert.equal(result.code, 'missing-probe-execution')
   assert.match(result.message, /other/)
   assert.equal(validateTestRecord(PASSED, { requiredProbes: [{ id: 'suite', command: 'node --test scripts/a.test.mjs' }] }).ok, true)
+})
+
+check('declared probes require matching identities, commands and expected outcomes', () => {
+  const base = PASSED.probes[0]
+  const run = (probes, requiredProbes = [base], verdict = 'passed') => validateTestRecord({probes}, {requiredProbes, verdict})
+  assert.equal(run([base, base]).code, 'duplicate-probe')
+  assert.equal(run([base], [base, base]).ok, false)
+  assert.equal(run([base], [{command: base.command}]).ok, true)
+  const spec = {probes: [{id: 'suite', command: base.command, expectedExitCode: 1}]}
+  assert.equal(validateVerification(spec).ok, true)
+  assert.deepEqual(normaliseVerification(spec), spec)
+  assert.equal(validateVerification({probes: [{command: 'a', expectedExitCode: 0.5}]}).ok, false)
+  const failure = {...base, exitCode: 1}
+  assert.equal(run([failure]).code, 'failed-probe')
+  assert.equal(run([failure], [base], 'failed').ok, true)
+  assert.equal(run([failure], [{...base, expectedExitCode: 1}]).ok, true)
+  assert.equal(run([{...base, timedOut: true}]).code, 'failed-probe')
 })
 
 check('an oversized TestRecord is refused', () => {

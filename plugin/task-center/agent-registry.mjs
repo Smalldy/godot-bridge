@@ -62,8 +62,10 @@ export function createAgentRegistry(ctx) {
 
   function taskAgentsFor(rootId) {
     if (typeof rootId !== 'string' || rootId === '') return null
-    if (taskAgentsByRoot.has(rootId)) return taskAgentsByRoot.get(rootId)
     const root = rootAgentOf(rootId)
+    if (rootAgents.get(rootId) === root) return taskAgentsByRoot.get(rootId)
+    rootAgents.delete(rootId)
+    taskAgentsByRoot.delete(rootId)
     if (root === null) return null
     const { subagents } = services()
     const runtime = createAgentRuntime({ agent: root, subagents: subagents }, { root: root })

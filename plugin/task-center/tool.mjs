@@ -11,6 +11,19 @@ import { AGENT_ACTIONS, READ_ACTIONS } from './api.mjs'
 import { SKILL_NAME } from './skill.mjs'
 import { CARD_MODEL_LIMITS } from './schema.mjs'
 
+// Both arrays need explicit fields for the host's parameter projection.
+const TEST_PROBE = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    id: { type: 'string', description: 'Probe id (matches the artifact probe id it executes).' },
+    command: { type: 'string', description: 'The command that ran.' },
+    exitCode: { type: 'number', description: 'Its exit code (omit when it never finished).' },
+    timedOut: { type: 'boolean', description: 'True when the command timed out instead of exiting.' },
+    tail: { type: 'string', description: 'The output tail that explains the result.' },
+  },
+}
+
 /** A stable display label from the only identity the tool layer exposes. */
 export function agentLabel(agent) {
   const raw = agent === undefined || agent === null ? '' : String(agent.id === undefined ? agent.session : agent.id)
@@ -304,22 +317,12 @@ export function registerTaskTool(ctx, options) {
         type: 'array',
         description:
           'TestRecord.probes (passTest/failTest): the commands YOU executed in the candidate, each { id, command, exitCode, tail }. An empty list is refused; every task-declared probe id must be present.',
-        items: {
-          type: 'object',
-          additionalProperties: true,
-          properties: {
-            id: { type: 'string', description: 'Probe id (matches the artifact probe id it executes).' },
-            command: { type: 'string', description: 'The command that ran.' },
-            exitCode: { type: 'number', description: 'Its exit code (omit when it never finished).' },
-            timedOut: { type: 'boolean', description: 'True when the command timed out instead of exiting.' },
-            tail: { type: 'string', description: 'The output tail that explains the result.' },
-          },
-        },
+        items: TEST_PROBE,
       },
       adversarial: {
         type: 'array',
         description: 'TestRecord.adversarial: probes aimed at what the suite does not encode (same shape as probes).',
-        items: { type: 'object', additionalProperties: true },
+        items: TEST_PROBE,
       },
       hostCheckRef: {
         type: 'string',
@@ -328,7 +331,7 @@ export function registerTaskTool(ctx, options) {
       notes: { type: 'string', description: 'TestRecord.notes: why the verdict, and why any host baseline was re-run.' },
       verification: {
         description:
-          'Executable probes the task declares (create/update): { probes: [{ id, command, timeoutMs? }] }. The tester must execute each one and the TestRecord must contain its id. ' +
+          'Executable probes the task declares (create/update): { probes: [{ id, command, timeoutMs? }] }. The tester must execute each one and match its id, command and expected exit (default 0). ' +
           'A NEW dev card must declare at least one: create refuses a dev card without probes (an investigation card needs none), and update cannot clear the last one. At most ' +
           String(CARD_MODEL_LIMITS.probes) + ' probes per card.',
         oneOf: [
@@ -345,6 +348,7 @@ export function registerTaskTool(ctx, options) {
                     id: { type: 'string', description: 'Stable probe id, e.g. "modern-team-service".' },
                     command: { type: 'string', description: 'Shell command to run, e.g. "node --test scripts/test/x.test.mjs".' },
                     timeoutMs: { type: 'number', description: 'Upper bound in milliseconds.' },
+                    expectedExitCode: { type: 'number', description: 'Required exit status for passTest (default 0).' },
                   },
                 },
               },

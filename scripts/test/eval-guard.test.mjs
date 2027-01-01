@@ -56,9 +56,9 @@ test('diagnostic mode returns the eval-disabled warning and a next step', () => 
   assert.match(BRIDGE, /Default false/)
 })
 
-test('the always-on rule explains eval is unavailable in diagnostic mode', () => {
-  assert.match(BRIDGE, /godot-bridge:debug-eval/)
-  assert.match(BRIDGE, /eval 不可用/)
+test('diagnostic guidance stays on the relevant tools', () => {
+  assert.doesNotMatch(BRIDGE, /systemPrompt\.section/)
+  assert.match(BRIDGE, /eval is disabled/)
   assert.match(BRIDGE, /godot_run_headless --script/)
   assert.match(BRIDGE, /debuggerTrace/)
 })

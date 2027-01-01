@@ -28,7 +28,12 @@
 
 import { defineTool as defineToolOfficial } from '@deepseek-ai/dsh-tools'
 import Schema from '@deepseek-ai/schemastery'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, statSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { runHeadless } from './headless.mjs'
+import { projectFiles } from './project-files.mjs'
+import { settingsOf, setSetting, editInput, editPresets, serializeGodotValue } from './project-config.mjs'
+import { buildConfig } from './config-schema.mjs'
 import {
   buildLaunchArgv,
   classifyDebuggerExit,
@@ -42,12 +47,12 @@ import {
   parseDebuggerTrace,
 } from './debug-guard.mjs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'godot-bridge'
 
-export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 'systemPrompt']
+export const inject = ['subprocess', 'tools', 'fs', 'sandboxPolicy']
 
 /**
  * Runtime configuration schema (official cordis Config).
@@ -63,22 +68,30 @@ export const inject = ['subprocess', 'timer', 'tools', 'fs', 'sandboxPolicy', 's
  * Godot-needing tools fall back to resolving `godot` on PATH. (Plain ESM — no
  * TS interface.)
  */
-// `godotPath` is a VOLATILE field: the settings form projects volatile fields,
-// and such a field is updated in place without remounting the plugin (the
-// resolved value is a frozen `{ get() }` reference), so the live value is read
-// through that reference.
-const godotPathField = Schema.string().default('').volatile()
-export const Config = Schema.object({
-  godotPath: godotPathField,
-})
+// `godotPath` is VOLATILE when the host supports it. Build the exported
+// Config through the injectable helper so an older schemastery copy cannot
+// throw at import; the live value is read through the frozen { get() } ref.
+const runtimeConfig = buildConfig(Schema)
+const supportsVolatile = runtimeConfig.supportsVolatile
+export const Config = runtimeConfig.Config
 
 export function apply(ctx, config) {
   const subprocess = ctx.subprocess
-  const timer = ctx.timer
   const tools = ctx.tools
-  if (subprocess === undefined || timer === undefined || tools === undefined) return
+  if (subprocess === undefined || tools === undefined) return
 
   const PORT = 9090
+  const lifetime = new AbortController()
+  ctx.effect(() => () => lifetime.abort())
+  function delay(ms, signal) {
+    return sleep(ms, undefined, { signal: signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal })
+  }
+
+  if (!supportsVolatile) {
+    try {
+      ctx.logger.warn('[godot-bridge] schemastery.volatile is unavailable. Configuration changes may require a reload.')
+    } catch (e) {}
+  }
 
   // ── engine-path configuration (user-owned) ─────────────────────────────
   // godotPath is OPTIONAL and user-owned. Godot is a portable exe that can live
@@ -121,44 +134,7 @@ export function apply(ctx, config) {
     }
   })
 
-  // Always-on guidance: when a Godot-needing tool reports that no engine path
-  // is available, direct the model to tell the user how to set it (and never
-  // to go hunting for Godot on the filesystem itself).
-  const systemPrompt = ctx.systemPrompt
-  if (systemPrompt) {
-    try {
-      ctx.effect(function () {
-        return systemPrompt.section({
-          name: 'godot-bridge:config-guidance',
-          order: 150,
-          text: 'GODOT ENGINE PATH - godot-bridge drives a Godot game. If a godot_* tool reports that no Godot engine path is configured, do NOT search the filesystem for Godot. Instead, ask the user where their Godot executable is, then persist it with the godot_set_engine_path tool. On DSH 0.2+ that tool writes the profile patch and applies immediately, and the same value is editable in the GUI: Plugins -> godot-bridge -> the "Godot engine path" field on that card\'s page; the user can alternatively add a `config: { godotPath: ... }` block to the `tool-godot-bridge` row in the profile\'s cordis.patch.yml, or add `godot` to PATH. On DSH 0.1.x the path lives in the `godot-bridge:` section of settings.yaml. / 中文：godot-bridge 需要一个 Godot 引擎路径。若 godot_* 工具提示未配置引擎路径，不要自行搜索文件系统。请向用户询问其 Godot 可执行文件位置，然后用 godot_set_engine_path 工具保存——DSH 0.2+ 上该工具写 profile patch 并立即生效，同一数值也可在 GUI 里编辑：插件页 → godot-bridge 卡片页上的「Godot 可执行文件路径」字段；用户也可改为在 profile 的 cordis.patch.yml 中给 `tool-godot-bridge` 行加 `config: { godotPath: ... }` 块，或把 `godot` 加入 PATH。DSH 0.1.x 上该路径位于 settings.yaml 的 `godot-bridge:` 段。',
-        })
-      })
-      ctx.effect(function () {
-        return systemPrompt.section({
-          name: 'godot-bridge:launch-channel',
-          order: 151,
-          text: 'GODOT LAUNCH CHANNEL (sandbox crash prevention) - ALWAYS start Godot through the godot_* tools, NEVER through the pwsh/bash shell tools. Godot writes its user:// logs and config under the user home directory on startup; the file sandbox blocks those writes for processes spawned from pwsh/bash, so `godot --headless ...` run inside a shell crashes with signal 11 / segmentation fault. The godot_* tools instead spawn Godot through the unconfined subprocess service, so no permission escalation is ever needed. Use: godot_run_project for an interactive run; godot_run_headless for a bounded headless scene/logic/test run (pass --quit-after N or have the script call get_tree().quit()); godot_headless_op for static .tscn/resource operations; godot_export_project for exports. If a godot_* result ever returns diagnosis:"sandbox-crash", do not investigate a project bug — the root cause is the launch channel; re-run via the godot_* tool, never retry the shell command. / 中文：始终通过 godot_* 工具启动 Godot，严禁用 pwsh/bash shell 工具运行 godot。Godot 启动时会向用户主目录写 user:// 日志与配置；文件沙箱会拦截由 pwsh/bash 派生的进程的这些写入，导致 `godot --headless` 在 shell 内以 signal 11（段错误）崩溃。godot_* 工具则通过不受沙箱约束的 subprocess 服务启动 Godot，因此无需申请任何权限。若某个 godot_* 结果返回 diagnosis:"sandbox-crash"，根因是启动通道而非项目 bug，请改用 godot_* 工具重跑，切勿重复 shell 命令。',
-        })
-      })
-      ctx.effect(function () {
-        return systemPrompt.section({
-          name: 'godot-bridge:debug-eval',
-          order: 153,
-          text: 'GODOT DEBUGGER / EVAL (issue #13) - godot_run_project starts WITHOUT the local debugger by default (debug:false), so godot_command eval works. debug:true is DIAGNOSTIC mode: it enables the local debugger, eval is DISABLED (the server refuses it), and a script error ends that run with a debuggerTrace and a next step instead of hanging. Read script errors from errors first; only use debug:true when you need a multi-frame stack. / 中文：脚本报错先看 errors；需要多帧栈才用 debug:true——该模式启用本地调试器，eval 不可用，脚本报错会带 debuggerTrace 并结束本次运行；跑代码改用 godot_run_headless --script。',
-        })
-      })
-      ctx.effect(function () {
-        return systemPrompt.section({
-          name: 'godot-bridge:instance-ownership',
-          order: 152,
-          text: 'GODOT INSTANCE OWNERSHIP (never kill user/editor instances) - godot_run_project never blindly spawns a duplicate: if a game instance of the same project is already answering on the port (typically launched by the user in the Godot editor), the plugin ADOPTS it and returns external:true; every godot_command then drives that instance. NEVER terminate Godot processes yourself (pwsh Stop-Process, taskkill, etc.) — a user/editor-launched instance shares the Godot editor process, and killing it takes the whole editor down. godot_stop_project refuses external instances for this reason. To stop a user/editor-launched instance: tell the user to press F8 in the editor (stop running project), or use godot_command eval get_tree().quit() for an editor-child (non-embedded) run, which quits only the game, never the editor. If the human wants a fresh plugin-managed instance while another project holds 9090, pass godot_run_project(port=<free port>). / 中文：Godot 实例归属——绝不杀用户/编辑器的实例。godot_run_project 不会盲目重复启动：若同项目实例已在该端口应答（通常是用户在编辑器里启动的），插件会直接接管并返回 external:true，之后所有 godot_command 都驱动该实例。严禁自行终止 Godot 进程（pwsh Stop-Process、taskkill 等）——用户/编辑器启动的实例与编辑器进程相关，杀掉会连编辑器一起带崩。godot_stop_project 对 external 实例会拒绝执行。停止用户/编辑器实例的方法：提示用户在编辑器按 F8（停止运行中的项目），或对非内嵌的子进程运行使用 godot_command eval get_tree().quit()（只退出游戏，不动编辑器）。若用户想要一个插件管理的全新实例而 9090 被其他项目占用，请传 godot_run_project(port=<空闲端口>)。',
-        })
-      })
-    } catch (e) {}
-  }
-
-  const GODOT_PATH_GUIDANCE = 'No Godot engine path is available. Ask the user where their Godot executable is and persist it with the godot_set_engine_path tool (it writes the profile patch and applies immediately on DSH 0.2+), set it in the GUI (Plugins -> godot-bridge -> the "Godot engine path" field on that card\'s page), add `godot` to PATH, pass the godot_path tool argument, or set `godotPath` by hand — a `config:` block on the `tool-godot-bridge` row of the profile\'s cordis.patch.yml on DSH 0.2+, the `godot-bridge:` section of settings.yaml on DSH 0.1.x.'
+  const GODOT_PATH_GUIDANCE = 'No Godot executable configured. Set the engine path on the godot-bridge plugin page, call godot_set_engine_path, or pass godot_path.'
 
   // ── legacy-config migration ─────────────────────────────────────────────
   // DSH 0.2 imports a leftover settings.yaml by plugin ENTRY ID, and this
@@ -231,7 +207,7 @@ export function apply(ctx, config) {
     }
   }
 
-  // ── update notice state (best-effort; see checkForUpdate below) ──────────
+  // ── update notice state (manual checks only) ──────────
   // The installed version comes from this bundle's own package.json; the
   // "latest" version is fetched from the repo's main branch package.json.
   // Forks: point `repository` in package.json at the fork and the check
@@ -248,16 +224,36 @@ export function apply(ctx, config) {
       if (m) UPDATE_SOURCE = m[1] + '/' + m[2]
     }
   } catch (e) {}
-  let updateState = { latest: null, available: false }
 
   let nodePath = null
   // godot = { handle, outOffset, errOffset, projectPath, scene, port, token, external, externalPid }
-  //   port/port: the port the instance's interaction server listens on
+  //   port: the port the instance's interaction server listens on
   //   token: the ownership token injected at spawn ("" for adopted external)
   //   external: true when the answering instance was NOT spawned by this plugin
   //   externalPid: pid of the adopted external instance
-  let godot = null
-  let sessionWorkspace = null
+  const instances = new Map()
+  const busy = new Set()
+  let launching = false
+  function ownerOf(exec) {
+    return exec?.agent?.session ?? exec?.agent?.id ?? null
+  }
+
+  async function stopManaged(exec) {
+    const signal = exec.signal
+    const instance = instances.get(ownerOf(exec))
+    const handle = instance.handle
+    try {
+      signal?.throwIfAborted()
+      if (!handleExited(handle)) {
+        await handle.terminate()
+        await handle.waitForExit(signal)
+      }
+      instances.delete(ownerOf(exec))
+      return { stopped: true, managed: true, pid: handle.pid, project_path: instance.projectPath }
+    } catch (error) {
+      return { stopped: false, pid: handle.pid, error: 'Could not confirm Godot exit: ' + String(error.message || error) }
+    }
+  }
 
   // Random per-spawn ownership token: lets the plugin tell its own spawned
   // instances from user/editor-launched ones (whose autoload reports "").
@@ -267,7 +263,8 @@ export function apply(ctx, config) {
 
   function normalizeAbs(p) {
     if (!p) return ''
-    return String(p).replace(/\\/g, '/').replace(/\/+$/, '')
+    const path = resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '')
+    return process.platform === 'win32' ? path.toLowerCase() : path
   }
 
   // Defensive lossless-JSON guard for tool return values. The DSH tool layer
@@ -318,7 +315,6 @@ export function apply(ctx, config) {
         ? policy.resolve({ session: exec.agent.session })
         : policy.resolve()
       if (resolved && typeof resolved.workspaceRoot === 'string' && resolved.workspaceRoot.length > 0) {
-        sessionWorkspace = resolved.workspaceRoot
         return resolved.workspaceRoot
       }
     } catch (e) {}
@@ -362,109 +358,58 @@ export function apply(ctx, config) {
     return null
   }
 
-  // ── update notice: best-effort version check ─────────────────────────────
-  // Parses "x.y.z" into comparable numbers; returns null for anything else.
-  function parseVersion(v) {
-    const m = String(v || '').trim().match(/^(\d+)\.(\d+)\.(\d+)/)
-    return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : null
-  }
+  // Keep remote checks in a short-lived Node process. Only a successful
+  // comparison can answer whether an update is available.
+  const versionScript = String.raw`
+    fetch(process.argv[1], { cache: 'no-store' }).then(async response => {
+      if (!response.ok) return 'unavailable'
+      const version = (await response.json())?.version
+      return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : 'invalid_response'
+    }).catch(error => error instanceof SyntaxError ? 'invalid_response' : 'unreachable')
+      .then(result => process.stdout.write(result))
+  `
 
-  function isNewer(latest, installed) {
-    const a = parseVersion(latest)
-    const b = parseVersion(installed)
-    if (!a || !b) return false
-    for (let i = 0; i < 3; i++) {
-      if (a[i] !== b[i]) return a[i] > b[i]
-    }
-    return false
-  }
-
-  // Fetch the repo's main-branch package.json version through a one-shot
-  // `node -e` (Node ≥18 global fetch; no git or extra dependency needed).
-  // Never throws; returns null on any failure (offline, non-200, timeout).
   async function fetchLatestVersion() {
+    const controller = new AbortController()
+    let timer
     try {
       const url = 'https://raw.githubusercontent.com/' + UPDATE_SOURCE + '/main/package.json'
-      const node = await getNodePath()
-      const ac = new AbortController()
-      const timerHandle = setTimeout(function () { ac.abort() }, 5000)
-      let handle
-      try {
-        handle = subprocess.spawn({
-          argv: [
-            node, '-e',
-            "fetch(process.argv[1]).then(function(r){if(!r.ok){throw new Error(String(r.status));}return r.json();}).then(function(j){process.stdout.write(String(j.version||''));}).catch(function(){process.exit(1);});",
-            url,
-          ],
-          cwd: '.',
-          stdio: {
-            stdin: 'ignore',
-            stdout: { collect: { maxBytes: 1024 * 1024 } },
-            stderr: 'ignore',
-          },
-          graceMs: 1000,
-          signal: ac.signal,
-        })
-      } catch (e) {
-        clearTimeout(timerHandle)
-        return null
+      const handle = subprocess.spawn({
+        argv: [await getNodePath(), '-e', versionScript, url],
+        cwd: '.', signal: controller.signal, graceMs: 1000,
+        stdio: { stdin: 'ignore', stdout: { collect: { maxBytes: 1024 } }, stderr: 'ignore' },
+      })
+      // A host may take longer to reap the process than the check can wait.
+      const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000) })
+      const outcome = await Promise.race([handle.done, deadline])
+      if (outcome === null) {
+        controller.abort()
+        return { status: 'timeout' }
       }
-      try {
-        await handle.done
-      } catch (e) {
-        clearTimeout(timerHandle)
-        return null
-      }
-      clearTimeout(timerHandle)
-      let text = ''
-      try {
-        if (handle.collected && handle.collected.stdout) {
-          text = handle.collected.stdout.readFrom(0).text || ''
-        }
-      } catch (e) {}
-      const v = text.trim()
-      return v.length > 0 ? v : null
-    } catch (e) {
-      return null
+      if (outcome.exitCode !== 0) return { status: 'unavailable' }
+      const latest = handle.collected.stdout.readFrom(0).text.trim()
+      if (latest === 'unreachable' || latest === 'unavailable') return { status: latest }
+      const valid = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value) && value.split('.').every(n => Number.isSafeInteger(Number(n)))
+      if (!valid(latest) || !valid(INSTALLED_VERSION)) return { status: 'invalid_response' }
+      const installed = INSTALLED_VERSION.split('.').map(Number)
+      const delta = latest.split('.').map((part, i) => Number(part) - installed[i]).find(n => n !== 0)
+      const available = delta > 0
+      return { status: available ? 'available' : 'current', latest, available }
+    } catch {
+      return { status: 'unavailable' }
+    } finally {
+      clearTimeout(timer)
     }
   }
 
-  // Fire-and-forget: never delays boot and never fails the plugin. When a
-  // newer version exists it registers a global system-prompt section with an
-  // imperative instruction, so the model surfaces the notice in every session
-  // until the plugin is updated.
-  ;(async function checkForUpdate() {
-    try {
-      const latest = await fetchLatestVersion()
-      if (latest && isNewer(latest, INSTALLED_VERSION)) {
-        updateState.latest = latest
-        updateState.available = true
-        try {
-          const systemPrompt = ctx.systemPrompt
-          if (systemPrompt) {
-            ctx.effect(function () {
-              return systemPrompt.section({
-                name: 'godot-bridge:update',
-                order: 90,
-                text: 'IMPORTANT - you must inform the user: godot-bridge has an update available (installed '
-                  + (INSTALLED_VERSION || '?') + ', latest ' + latest
-                  + '). Tell them to run `dsh plugin --profile web update godot-bridge` and restart DSH. '
-                  + '重要 - 你必须告知用户：godot-bridge 有可用更新（已装 ' + (INSTALLED_VERSION || '?')
-                  + '，最新 ' + latest + '）。请用户执行 `dsh plugin --profile web update godot-bridge` 并重启 DSH。',
-              })
-            })
-            try {
-              ctx.logger.info('[godot-bridge] update notice registered: ' + (INSTALLED_VERSION || '?') + ' -> ' + latest)
-            } catch (e) {}
-          }
-        } catch (e) {
-          try {
-            ctx.logger.warn('[godot-bridge] update notice registration failed: ' + ((e && e.message) || e))
-          } catch (e2) {}
-        }
-      }
-    } catch (e) {}
-  })()
+  // Share only in-flight work. A later ping reports its own result.
+  let checking = null
+  function updateInfo(requested) {
+    if (readField(config?.updateNotice) === 'off') return { status: 'disabled' }
+    if (!requested) return { status: 'not_checked' }
+    checking ??= fetchLatestVersion().finally(() => { checking = null })
+    return checking
+  }
 
   // One-shot node bridge: connect to the in-game TCP server, send one
   // newline-delimited JSON command, print the first complete response line.
@@ -491,7 +436,7 @@ export function apply(ctx, config) {
   async function runGameCommand(command, params, timeoutMs, signal, port) {
     const node = await getNodePath()
     const root = await getWorkspaceRoot()
-    const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : ((godot && Number.isInteger(godot.port)) ? godot.port : PORT)
+    const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : PORT
     let handle
     try {
       handle = subprocess.spawn({
@@ -547,21 +492,21 @@ export function apply(ctx, config) {
     }
     return {
       pid: resp.pid,
-      port: resp.port,
+      port: port,
       token: String(resp.token || ''),
       projectAbs: normalizeAbs(resp.project_abs),
       engine: resp.engine,
     }
   }
 
-  async function waitForGame(signal, maxMs, port) {
+  async function waitForGame(signal, maxMs, port, project, token) {
     const start = Date.now()
-    await ctx.timeout(1500)
+    await delay(1500, signal)
     while (Date.now() - start < maxMs) {
       if (signal && signal.aborted) return false
-      const resp = await runGameCommand('get_performance', {}, 4000, signal, port)
-      if (resp && !resp.error) return true
-      await ctx.timeout(800)
+      const peer = await probeInstance(port, signal)
+      if (peer?.token === token && peer.projectAbs === normalizeAbs(project)) return true
+      await delay(800, signal)
     }
     return false
   }
@@ -611,133 +556,53 @@ export function apply(ctx, config) {
     return name
   }
 
-  async function runHeadless(godotExe, projectPath, scriptPath, extraArgs, signal) {
-    const argv = [godotExe, '--headless', '--path', projectPath, '--script', scriptPath].concat(extraArgs)
-    let handle
-    try {
-      handle = subprocess.spawn({
-        argv: argv,
-        cwd: projectPath,
-        stdio: {
-          stdin: 'ignore',
-          stdout: { collect: { maxBytes: 8 * 1024 * 1024 } },
-          stderr: { collect: { maxBytes: 8 * 1024 * 1024 } },
-        },
-        graceMs: 3000,
-        signal: signal,
-      })
-    } catch (e) {
-      return { out: '', err: '', exitCode: -1, spawnError: String((e && e.message) || e) }
-    }
-    let outcome
-    try {
-      outcome = await handle.done
-    } catch (e) {
-      return { out: '', err: '', exitCode: -1, spawnError: String((e && e.message) || e) }
-    }
-    let out = ''
-    let err = ''
-    try {
-      if (handle.collected && handle.collected.stdout) out = handle.collected.stdout.readFrom(0).text || ''
-      if (handle.collected && handle.collected.stderr) err = handle.collected.stderr.readFrom(0).text || ''
-    } catch (e) {}
-    return { out: out, err: err, exitCode: outcome.exitCode }
-  }
-
   // ── Godot project-edit helpers (pure file logic + Godot format knowledge) ──
 
   async function ensureDir(dir) {
-    if (!dir) return
-    try {
-      const node = await getNodePath()
-      const h = subprocess.spawn({
-        argv: [node, '-e', "require('fs').mkdirSync(process.argv[1], { recursive: true })", dir],
-        cwd: dir,
-        stdio: { stdin: 'ignore', stdout: { collect: { maxBytes: 1024 * 1024 } }, stderr: 'inherit' },
-        graceMs: 3000,
-      })
-      await h.done
-    } catch (e) {}
+    if (!dir) throw Error('Missing directory path')
+    const node = await getNodePath()
+    const handle = subprocess.spawn({
+      argv: [node, '-e', "require('fs').mkdirSync(process.argv[1], { recursive: true })", resolve(dir)],
+      cwd: process.cwd(),
+      stdio: { stdin: 'ignore', stdout: 'ignore', stderr: { collect: { maxBytes: 4096 } } },
+      graceMs: 3000,
+    })
+    const outcome = await handle.done
+    if (outcome.exitCode !== 0) throw Error('Cannot create ' + dir + ': ' + (handle.collected?.stderr?.readFrom(0).text || 'mkdir failed'))
   }
 
-  async function readProjectFile(projectPath, filename) {
-    try {
-      const fs = ctx.fs
-      const target = await fs.resolve(filename, { cwd: projectPath })
-      const info = await fs.stat(target)
-      if (!info) return null
-      return await fs.readText(target)
-    } catch (e) {
-      return null
-    }
+  const {read: readProjectFile, edit: editProjectFile, create: writeProjectFile} = projectFiles(ctx.fs)
+  function editConfig(project, transform) {
+    return editProjectFile(project, 'project.godot', content => {
+      if (content === null) throw Error('project.godot not found at ' + project)
+      return transform(content)
+    })
   }
 
-  async function writeProjectFile(projectPath, filename, content) {
-    const fs = ctx.fs
-    const target = await fs.resolve(filename, { cwd: projectPath })
-    // The fs service applies the DEPLOYMENT default policy unless one is
-    // passed. The project being edited (not the session workspace) is the
-    // correct write scope: godot_run_project legitimately touches
-    // <project>/autoload/mcp_interaction_server.gd and project.godot inside
-    // the target project, which sits outside the session workspace (they are
-    // often siblings under the same parent). Rooting the policy at the project
-    // keeps those writes legal while still confining them to that project tree.
-    const policy = projectPath
-      ? { mode: 'workspace-write', workspaceRoot: projectPath }
-      : undefined
-    await fs.writeText(target, content, undefined, undefined, policy)
-    return true
-  }
-
-  // Ensure the McpInteractionServer autoload is present AND is the current
-  // vendored version. mcp_interaction_server.gd is plugin infrastructure the
-  // user must not hand-edit, so whenever the on-disk copy differs from the
-  // vendored one it is overwritten unconditionally (the port/token/identity
-  // features this plugin depends on only exist in the vendored version; a
-  // stale copy is exactly how "run on port 9092" silently becomes "binds
-  // 9090" with an autoload that predates GODOT_BRIDGE_PORT/get_instance_info).
-  // The write is scoped to the deployment's session policy like every other
-  // project-file write. Returns: fixed (was absent, now installed+registered),
-  //   upgraded (was present but stale, now overwritten), or ok (already current).
   async function ensureInteractionAutoload(projectPath) {
-    try {
-      const content = await readProjectFile(projectPath, 'project.godot')
-      if (content === null) return { status: 'error', reason: 'project.godot not found at ' + projectPath }
-      const source = fileURLToPath(new URL('./mcp_interaction_server.gd', import.meta.url))
-      let text = null
-      try {
-        text = readFileSync(source, 'utf8')
-      } catch (e) {}
-      if (text === null) {
-        return { status: 'error', reason: 'vendored mcp_interaction_server.gd unreadable at ' + source }
-      }
-      await ensureDir(projectPath + '/autoload')
-      const existing = await readProjectFile(projectPath, 'autoload/mcp_interaction_server.gd')
-      let outcome = 'ok'
-      if (existing === null) {
-        outcome = 'fixed'
-      } else if (existing !== text) {
-        outcome = 'upgraded'
-      }
-      if (existing === null || existing !== text) {
-        await writeProjectFile(projectPath, 'autoload/mcp_interaction_server.gd', text)
-      }
-      // Make sure the autoload is registered regardless of the file state.
-      const block = getSection(content, 'autoload')
-      if (!(block && /(^|\n)\s*McpInteractionServer\s*=/.test(block))) {
-        const next = setSectionKey(content, 'autoload', 'McpInteractionServer', '"*res://autoload/mcp_interaction_server.gd"')
-        await writeProjectFile(projectPath, 'project.godot', next)
-      }
-      return {
-        status: outcome,
-        present: true,
-        registered: true,
-        path: 'res://autoload/mcp_interaction_server.gd',
-        ...(outcome === 'upgraded' ? { note: 'mcp_interaction_server.gd was stale and has been overwritten with the current vendored version (plugin-managed file).' } : {}),
-      }
-    } catch (e) {
-      return { status: 'error', reason: String((e && e.message) || e) }
+    const path = 'autoload/mcp_interaction_server.gd'
+    const value = '"*res://' + path + '"'
+    const source = readFileSync(new URL('./mcp_interaction_server.gd', import.meta.url), 'utf8')
+    const content = await readProjectFile(projectPath, 'project.godot')
+    if (content === null) throw Error('project.godot not found at ' + projectPath)
+    function registration(text) {
+      const current = settingsOf(text,'autoload').McpInteractionServer
+      if (current && current !== value) throw Error('McpInteractionServer already points to another script. Check project.godot before continuing.')
+      return current
     }
+    registration(content)
+    await ensureDir(projectPath + '/autoload')
+    const installed = await editProjectFile(projectPath, path, existing => {
+      if (existing !== null && existing.replaceAll('\r\n','\n') !== source.replaceAll('\r\n','\n')) {
+        throw Error('Existing ' + path + ' differs from the bundled server. Back it up and reconcile it before launching.')
+      }
+      return {text: existing ?? source, result: existing === null}
+    })
+    const registered = await editConfig(projectPath, text => {
+      if (registration(text)) return {text, result:false}
+      return {text:setSetting(text,'autoload','McpInteractionServer',value), result:true}
+    })
+    return { status: installed || registered ? 'fixed' : 'ok', present:true, registered:true, path:'res://' + path }
   }
 
   // Spawn Godot for a project and wait for the interaction server. Returns the
@@ -746,13 +611,24 @@ export function apply(ctx, config) {
   // Port/ownership handling (never spawn a duplicate that cannot bind):
   //  1. Probe the requested port (default 9090) for an answering instance.
   //  2. If one answers:
-  //     - token matches a previous spawn of THIS plugin → reuse it (managed).
   //     - same project as requested → ADOPT it: no new process, mark external.
   //     - different project → try the next port (9091..9093); spawn there.
   //  3. Nothing answers → spawn normally on the requested port, injecting a
-  //     fresh ownership token via GODOT_BRIDGE_TOKEN/GOOT_BRIDGE_PORT so the
+  //     fresh ownership token via GODOT_BRIDGE_TOKEN/GODOT_BRIDGE_PORT so the
   //     autoload reports identity we can verify later.
+  // Serialize port selection with spawning, without blocking commands in other projects.
   async function launchProject(projectPath, opts, exec) {
+    if (launching) return { error: 'A Godot launch is already in progress. Retry when it finishes.' }
+    launching = true
+    try {
+      const workspace = normalizeAbs(await getWorkspaceRoot(exec))
+      return await selectInstance(projectPath, { ...opts, workspace }, exec)
+    } finally {
+      launching = false
+    }
+  }
+
+  async function selectInstance(projectPath, opts, exec) {
     const gp = await resolveGodotPath(opts.godot_path)
     if (!gp) return { error: GODOT_PATH_GUIDANCE }
     const wantPort = Number.isInteger(opts.port) && opts.port > 0 && opts.port <= 65535 ? opts.port : PORT
@@ -765,7 +641,7 @@ export function apply(ctx, config) {
       // spawn a duplicate over it — that is exactly the crash scenario. Try an
       // alternate port, or explain.
       if (opts.allowAltPort !== false) {
-        for (let alt = wantPort + 1; alt <= wantPort + 5; alt++) {
+        for (let alt = wantPort + 1; alt <= Math.min(65535, wantPort + 5); alt++) {
           const other = await probeInstance(alt, exec.signal)
           if (other) continue
           return await spawnOwnInstance(gp, projectPath, alt, opts, exec, {
@@ -778,28 +654,13 @@ export function apply(ctx, config) {
         error: 'Port ' + wantPort + ' is occupied by a live Godot instance that does not report identity (it is running an older McpInteractionServer autoload). The plugin will not spawn a duplicate over it. Restart that instance with the current autoload, pass godot_run_project(port=<free>) to use another port, or stop the other project first.',
       }
     }
-    if (existing && existing.token !== '' && godot && godot.token === existing.token) {
-      // Our own previously-spawned process is still up: reuse it.
-      godot.port = existing.port || wantPort
-      return {
-        pid: existing.pid,
-        project_path: projectPath,
-        godot_path: gp,
-        scene: opts.scene || null,
-        autoload: opts.autoload,
-        game_ready: true,
-        managed: true,
-        port: godot.port,
-        note: 'Reusing the game instance this plugin already started (pid ' + existing.pid + ').',
-      }
-    }
     if (existing) {
       const sameProject = existing.projectAbs !== '' && wantAbs !== '' && existing.projectAbs === wantAbs
       if (sameProject) {
         // A user-launched (or foreign-session) instance of OUR project is
         // already running. Adopt it: drive it, never spawn a duplicate, and
         // never let godot_stop_project terminate what we didn't start.
-        godot = {
+        const godot = {
           handle: null,
           outOffset: 0,
           errOffset: 0,
@@ -809,7 +670,9 @@ export function apply(ctx, config) {
           token: existing.token,
           external: true,
           externalPid: existing.pid,
+          workspace: opts.workspace,
         }
+        instances.set(ownerOf(exec), godot)
         return {
           pid: existing.pid,
           project_path: projectPath,
@@ -830,7 +693,7 @@ export function apply(ctx, config) {
       // Different project on the port: not ours, not our target. Try a fresh
       // port instead of failing or colliding.
       if (opts.allowAltPort !== false) {
-        for (let alt = wantPort + 1; alt <= wantPort + 5; alt++) {
+        for (let alt = wantPort + 1; alt <= Math.min(65535, wantPort + 5); alt++) {
           const other = await probeInstance(alt, exec.signal)
           if (other) continue
           return await spawnOwnInstance(gp, projectPath, alt, opts, exec, {
@@ -904,14 +767,14 @@ export function apply(ctx, config) {
         break
       }
       if (handleExited(handle)) return null
-      await ctx.timeout(250)
+      await delay(250, exec.signal)
     }
     if (trapText === '') return null
     const trace = parseDebuggerTrace(trapText)
     const wroteQuit = writeStdinTo(handle, plan.input)
     const exited = await Promise.race([
-      Promise.resolve(handle.waitForExit(exec.signal)).then(function () { return true }).catch(function () { return true }),
-      ctx.timeout(plan.waitMs).then(function () { return false }),
+      Promise.resolve(handle.waitForExit(exec.signal)).then(function () { return true }),
+      delay(plan.waitMs, exec.signal).then(function () { return false }),
     ])
     if (exited !== true) {
       try { handle.terminate() } catch (e) {}
@@ -933,7 +796,7 @@ export function apply(ctx, config) {
    * "bridge timeout". Best effort: writes quit and stops our own instance, keeps
    * the parsed trace.
    */
-  function debuggerTrapResult(command) {
+  function debuggerTrapResult(command, godot) {
     if (!godot || godot.external || !godot.handle) return null
     let text = ''
     try {
@@ -999,7 +862,7 @@ export function apply(ctx, config) {
     } catch (e) {
       return { error: 'failed to spawn Godot: ' + (e && e.message) }
     }
-    godot = {
+    const godot = {
       handle: handle,
       outOffset: 0,
       errOffset: 0,
@@ -1009,8 +872,10 @@ export function apply(ctx, config) {
       token: token,
       external: false,
       externalPid: null,
+      workspace: opts.workspace,
     }
-    const ready = await waitForGame(exec.signal, opts.wait_ms || 20000, port)
+    instances.set(ownerOf(exec), godot)
+    const ready = await waitForGame(exec.signal, opts.wait_ms || 20000, port, projectPath, token)
     let debuggerWatch = null
     if (debugMode) debuggerWatch = await watchForDebugger(handle, exec, opts.wait_ms || 20000)
     let diagnosis = null
@@ -1077,162 +942,45 @@ export function apply(ctx, config) {
     }
   }
 
-  // Common pre-flight for the runtime tools (godot_command / godot_screenshot):
-  // ensures a game is answering on 9090 before the call proceeds. When nothing
-  // is running it self-heals by starting the project IF a Godot project is
-  // derivable (explicit project_path, or the session workspace holding
-  // project.godot) — otherwise it returns actionable guidance instead of a
-  // bare ECONNREFUSED. Read-only probing, no cross-session side effects.
+  // A responsive port alone is insufficient. Bind both the preflight and the
+  // actual call to this session's project and to the same concrete port.
   async function ensureGameService(args, exec) {
-    try {
-      const resp = await runGameCommand('get_performance', {}, 1500, exec.signal)
-      if (resp && !resp.error) return null
-    } catch (e) {}
-    // The plugin owns a process: give it boot grace, then diagnose.
-    if (godot) {
-      for (let i = 0; i < 5; i++) {
-        await ctx.timeout(1000)
-        if (exec.signal && exec.signal.aborted) return { error: 'cancelled while waiting for the game server' }
-        try {
-          const r = await runGameCommand('get_performance', {}, 1500, exec.signal)
-          if (r && !r.error) return null
-        } catch (e) {}
+    const godot = instances.get(ownerOf(exec))
+    const root = await getWorkspaceRoot(exec)
+    let project = args.project_path ? resolve(root || '.', args.project_path) : null
+    if (!project && godot && normalizeAbs(root) === godot.workspace) project = godot.projectPath
+    if (!project && root && await readProjectFile(root, 'project.godot') !== null) project = root
+    if (!project) return { error: 'Cannot determine the target Godot project. Pass project_path or call godot_run_project.' }
+    const wanted = normalizeAbs(project)
+    if (godot && normalizeAbs(godot.projectPath) !== wanted) {
+      return { error: 'The active instance belongs to another project. Select the project with godot_run_project.' }
+    }
+    const port = godot?.port ?? PORT
+    const peer = await probeInstance(port, exec.signal)
+    if (peer) {
+      if (peer.unknown || !peer.projectAbs || peer.projectAbs !== wanted) {
+        return { error: 'Cannot confirm the requested project on port ' + port + '. Use godot_run_project to select it.' }
       }
-      return { error: 'The Godot process is running but the interaction server (127.0.0.1:' + (godot.port || PORT) + ') is not answering; it may have crashed or the McpInteractionServer autoload is missing. Call godot_get_debug_output to diagnose, or godot_run_project to restart (it auto-installs the autoload).' }
-    }
-    // No game: derive a Godot project and self-heal by starting it.
-    let project = args.project_path || null
-    if (!project) {
-      const root = await getWorkspaceRoot(exec)
-      if (root) {
-        const pg = await readProjectFile(root, 'project.godot')
-        if (pg !== null) project = root
+      if (godot && (godot.external ? godot.externalPid !== peer.pid : godot.token !== peer.token)) {
+        return { error: 'The running Godot instance changed. Select it again with godot_run_project.' }
       }
+      return { port }
     }
-    if (!project) {
-      return { error: 'No Godot game is answering on 127.0.0.1:' + PORT + ' and no Godot project is derivable here. Call godot_run_project with the project path to start it (it auto-installs the McpInteractionServer autoload), or pass project_path to this tool.' }
-    }
+    if (godot) return { error: 'The selected Godot instance is not responding on port ' + port + '. Check godot_get_debug_output or restart it.' }
+    exec.signal?.throwIfAborted()
     const autoload = await ensureInteractionAutoload(project)
     if (autoload.status === 'error') return { error: 'autoload setup failed: ' + autoload.reason }
-    const launched = await launchProject(project, { autoload: autoload }, exec)
+    const launched = await launchProject(project, { autoload }, exec)
     if (launched.error) return launched
-    if (!launched.game_ready) {
-      return { error: 'Started the game but the interaction server did not answer in time; call godot_get_debug_output to diagnose.' }
-    }
-    return null
+    if (!launched.game_ready) return { error: 'The game did not confirm its identity in time. Check godot_get_debug_output.' }
+    return { port: launched.port }
   }
 
-  // Extract one `[section]` block (up to the next `[section]` or EOF).
-  function getSection(content, section) {
-    const re = new RegExp('\\[' + section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\]([\\s\\S]*?)(?=\\n\\[|$)')
-    const m = content.match(re)
-    return m ? m[1] : null
-  }
-
-  // Set `key=value` inside a section; creates the section when missing.
-  function setSectionKey(content, section, key, value) {
-    const header = '[' + section + ']'
-    const keyLine = key + '=' + value
-    const idx = content.indexOf(header)
-    if (idx === -1) return content.replace(/\s*$/, '') + '\n\n' + header + '\n\n' + keyLine + '\n'
-    const sectionEndRel = content.indexOf('\n[', idx + header.length)
-    const sectionEnd = sectionEndRel === -1 ? content.length : sectionEndRel
-    const block = content.slice(idx, sectionEnd)
-    const keyRe = new RegExp('^' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*=.*$', 'm')
-    let newBlock
-    if (keyRe.test(block)) newBlock = block.replace(keyRe, keyLine)
-    else newBlock = block.replace(/\s*$/, '') + '\n' + keyLine
-    return content.slice(0, idx) + newBlock + content.slice(sectionEnd)
-  }
-
-  // Remove `key=` lines inside a section.
-  function removeSectionKey(content, section, key) {
-    const header = '[' + section + ']'
-    const idx = content.indexOf(header)
-    if (idx === -1) return content
-    const sectionEndRel = content.indexOf('\n[', idx + header.length)
-    const sectionEnd = sectionEndRel === -1 ? content.length : sectionEndRel
-    const block = content.slice(idx, sectionEnd)
-    const keyRe = new RegExp('\\n?' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*=.*', 'g')
-    const newBlock = block.replace(keyRe, '')
-    return content.slice(0, idx) + newBlock + content.slice(sectionEnd)
-  }
-
-  // Serialize a JSON value into Godot's project.godot value syntax.
-  function serializeGodotValue(value, type) {
-    if (type === 'string' || (type === undefined && typeof value === 'string')) {
-      return '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
-    }
-    if (type === 'string_array' || (type === undefined && Array.isArray(value))) {
-      return 'PackedStringArray(' + value.map(function (s) { return '"' + String(s).replace(/"/g, '\\"') + '"' }).join(', ') + ')'
-    }
-    if (type === 'bool' || (type === undefined && typeof value === 'boolean')) return value ? 'true' : 'false'
-    if (type === 'vector2i') {
-      const p = value && typeof value === 'object' ? value : {}
-      return 'Vector2i(' + (p.x || 0) + ', ' + (p.y || 0) + ')'
-    }
-    return String(value)
-  }
-
-  // Godot 4 physical keycodes (KEY_SPECIAL = 4194304; ASCII keys are their ASCII value).
-  // godot-mcp used the Godot 3 baseline (16777216) here, silently breaking special-key bindings.
-  const GODOT_KEYCODES = {
-    'SPACE': 32, 'ENTER': 4194309, 'RETURN': 4194309, 'ESCAPE': 4194305, 'ESC': 4194305,
-    'TAB': 4194306, 'CAPSLOCK': 4194307, 'CAPS_LOCK': 4194307, 'BACKSPACE': 4194308,
-    'INSERT': 4194310, 'DELETE': 4194311, 'HOME': 4194312, 'END': 4194313,
-    'PAGEUP': 4194314, 'PAGE_UP': 4194314, 'PAGEDOWN': 4194315, 'PAGE_DOWN': 4194315,
-    'LEFT': 4194319, 'UP': 4194320, 'RIGHT': 4194321, 'DOWN': 4194322,
-    'SHIFT': 4194325, 'CTRL': 4194326, 'CONTROL': 4194326, 'META': 4194327, 'ALT': 4194328,
-    'F1': 4194332, 'F2': 4194333, 'F3': 4194334, 'F4': 4194335, 'F5': 4194336, 'F6': 4194337,
-    'F7': 4194338, 'F8': 4194339, 'F9': 4194340, 'F10': 4194341, 'F11': 4194342, 'F12': 4194343,
-  }
-
-  function keyToGodotKeycode(key) {
-    if (!key) return 0
-    const upper = String(key).toUpperCase()
-    if (GODOT_KEYCODES[upper]) return GODOT_KEYCODES[upper]
-    if (upper.length === 1) return upper.charCodeAt(0)
-    return 0
-  }
-
-  function inputEventObject(keycode) {
-    return 'Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,'
-      + '"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,'
-      + '"keycode":0,"physical_keycode":' + keycode + ',"key_label":0,"unicode":0,"location":0,"echo":false,"script":null)'
-  }
-
-  // Headless Godot without --script (e.g. export): godot --headless --path <p> <extraArgs>.
-  async function runGodotHeadless(godotExe, projectPath, extraArgs, signal) {
-    const argv = [godotExe, '--headless', '--path', projectPath].concat(extraArgs)
-    let handle
+  function outputStamp(path) {
     try {
-      handle = subprocess.spawn({
-        argv: argv,
-        cwd: projectPath,
-        stdio: {
-          stdin: 'ignore',
-          stdout: { collect: { maxBytes: 8 * 1024 * 1024 } },
-          stderr: { collect: { maxBytes: 8 * 1024 * 1024 } },
-        },
-        graceMs: 3000,
-        signal: signal,
-      })
-    } catch (e) {
-      return { out: '', err: '', exitCode: -1, spawnError: String((e && e.message) || e) }
-    }
-    let outcome
-    try {
-      outcome = await handle.done
-    } catch (e) {
-      return { out: '', err: '', exitCode: -1, spawnError: String((e && e.message) || e) }
-    }
-    let out = ''
-    let err = ''
-    try {
-      if (handle.collected && handle.collected.stdout) out = handle.collected.stdout.readFrom(0).text || ''
-      if (handle.collected && handle.collected.stderr) err = handle.collected.stderr.readFrom(0).text || ''
-    } catch (e) {}
-    return { out: out, err: err, exitCode: outcome.exitCode }
+      const stat = statSync(path, { bigint: true })
+      return stat.isFile() && stat.size > 0n ? [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/') : null
+    } catch { return null }
   }
 
   // Official-shape wrapper: the defs below still carry the legacy
@@ -1259,27 +1007,19 @@ export function apply(ctx, config) {
       },
     }
     if (opt.timeoutMs) def.timeoutMs = opt.timeoutMs
-    if (opt.runtime) {
-      // Runtime tools (godot_command / godot_screenshot) share a common
-      // pre-flight: ensure a game answers on 9090, self-healing by starting
-      // the derivable project when none is running. Static/headless tools do
-      // not opt in — they never need the game.
-      def.execute = async function (args, exec) {
-        try {
-          const guard = await ensureGameService(args, exec)
-          if (guard && guard.error) return sanitizeLossless(guard)
-          return sanitizeLossless(await opt.execute(args, exec))
-        } catch (e) {
-          return { error: String((e && e.message) || e) }
-        }
-      }
-    } else {
-      def.execute = async function (args, exec) {
-        try {
-          return sanitizeLossless(await opt.execute(args, exec))
-        } catch (e) {
-          return { error: String((e && e.message) || e) }
-        }
+    const usesInstance = opt.runtime || opt.name === 'godot_run_project' || opt.name === 'godot_stop_project'
+    def.execute = async function (args, exec) {
+      const owner = ownerOf(exec)
+      if (usesInstance && busy.has(owner)) return { error: 'A Godot operation is in progress. Retry after it finishes.' }
+      if (usesInstance) busy.add(owner)
+      try {
+        const target = opt.runtime ? await ensureGameService(args, exec) : null
+        if (target?.error) return sanitizeLossless(target)
+        return sanitizeLossless(await opt.execute(args, exec, target?.port))
+      } catch (e) {
+        return { error: String((e && e.message) || e) }
+      } finally {
+        if (usesInstance) busy.delete(owner)
       }
     }
     return defineToolOfficial(def)
@@ -1321,7 +1061,7 @@ export function apply(ctx, config) {
   const defs = [
     defineTool({
       name: 'godot_set_engine_path',
-      description: 'Persist the Godot engine executable path into this plugin\'s configuration so subsequent godot_* tools can launch the project or run headless operations. Use this when the user tells you where their Godot executable is (or right after you asked them for it). The path must exist; it is written through the DSH 0.2+ profile configuration service and takes effect without a restart.',
+      description: 'Persist the Godot engine executable path into this plugin\'s configuration so subsequent godot_* tools can launch the project or run headless operations. Use this when the user tells you where their Godot executable is (or right after you asked them for it). The path must exist; it is written through the DSH profile configuration service. Older hosts may require a reload.',
       required: ['godot_path'],
       properties: {
         godot_path: { type: 'string', description: 'Absolute path to the Godot executable (the real exe, never a version-manager shim)' },
@@ -1336,7 +1076,7 @@ export function apply(ctx, config) {
           } catch (e) {
             return { error: 'failed to save engine path: ' + String((e && e.message) || e) }
           }
-          return { success: true, godot_path: p, persisted: 'profile-patch', note: 'Engine path saved to this profile\'s plugin configuration (applied immediately; no restart needed).' }
+          return { success: true, godot_path: p, persisted: 'profile-patch', note: supportsVolatile ? 'Engine path saved and applied.' : 'Engine path saved. Reload this profile to apply the change.' }
         }
         return { error: 'no configuration service is available in this session, so the engine path cannot be persisted. Ask the user to set it in the GUI (Plugins -> godot-bridge -> the "Godot engine path" field on that card\'s page) or by hand on the `tool-godot-bridge` row of the profile\'s cordis.patch.yml, or to pass godot_path per call.' }
       },
@@ -1347,18 +1087,21 @@ export function apply(ctx, config) {
       description: 'Probe whether a Godot game is accepting commands on its in-game interaction server (default port 9090; routed to the port of the instance most recently launched/adopted by godot_run_project when one is active). Returns game_running plus the probe detail, the probed port, plugin version info, and - when nothing is running - a hint to start the game with godot_run_project.',
       properties: {
         timeout_ms: { type: 'number', description: 'Probe timeout in ms (default 5000)' },
+        check_update: { type: 'boolean', description: 'Check the remote version only when explicitly requested (default false). See update_status. update_available is null unless comparison succeeded.' },
       },
       async execute(args, exec) {
-        const resp = await runGameCommand('get_performance', {}, args.timeout_ms || 5000, exec.signal)
+        const probePort = instances.get(ownerOf(exec))?.port ?? PORT
+        const resp = await runGameCommand('get_performance', {}, args.timeout_ms || 5000, exec.signal, probePort)
         const classified = classifyProbe(resp)
-        const probePort = (godot && Number.isInteger(godot.port)) ? godot.port : PORT
+        const versions = await updateInfo(args.check_update === true)
         return {
           game_running: classified.game_running,
           responsive: classified.responsive,
           port: probePort,
           plugin_version: INSTALLED_VERSION,
-          latest_version: updateState.latest,
-          update_available: updateState.available,
+          update_status: versions.status,
+          latest_version: versions.latest ?? null,
+          update_available: versions.available ?? null,
           detail: resp,
           ...(classified.diagnosis ? { diagnosis: classified.diagnosis } : {}),
           ...(classified.note ? { note: classified.note } : {}),
@@ -1383,7 +1126,8 @@ export function apply(ctx, config) {
       timeoutMs: 60000,
       async execute(args, exec) {
         const root = await getWorkspaceRoot(exec)
-        const projectPath = args.project_path || root
+        const godot = instances.get(ownerOf(exec))
+        const projectPath = args.project_path ? resolve(root || '.', args.project_path) : root
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const autoload = await ensureInteractionAutoload(projectPath)
         if (autoload.status === 'error') {
@@ -1392,11 +1136,8 @@ export function apply(ctx, config) {
         // Only a managed (plugin-started) instance is terminated here. An
         // external/user instance is adopted by launchProject, never killed.
         if (godot && !godot.external && godot.handle) {
-          try {
-            godot.handle.terminate()
-            await godot.handle.waitForExit(exec.signal)
-          } catch (e) {}
-          godot = null
+          const stopped = await stopManaged(exec)
+          if (!stopped.stopped) return stopped
         }
         return await launchProject(projectPath, {
           scene: args.scene,
@@ -1414,6 +1155,7 @@ export function apply(ctx, config) {
       description: 'Terminate the Godot process started by godot_run_project (tree-scoped kill, like MCP stop_project). Only terminates plugin-managed instances; for user/editor-launched (external) instances it refuses and explains how to stop safely (F8 in the editor / quit in-game) — the plugin never kills processes it did not start.',
       properties: {},
       async execute(args, exec) {
+        const godot = instances.get(ownerOf(exec))
         if (!godot) return { stopped: false, reason: 'no Godot process was started by this plugin' }
         if (godot.external) {
           return {
@@ -1423,16 +1165,7 @@ export function apply(ctx, config) {
             reason: 'This instance was launched by you (in the editor) or by another session — the plugin did NOT start it and will NOT terminate it; killing it could take down your Godot editor. To stop the running project, press F8 in the Godot editor, or quit the game in-game. If you want a plugin-managed instance instead, use godot_run_project with a different port.',
           }
         }
-        const pid = godot.handle ? godot.handle.pid : godot.externalPid
-        const projectPath = godot.projectPath
-        try {
-          if (godot.handle) {
-            godot.handle.terminate()
-            await godot.handle.waitForExit(exec.signal)
-          }
-        } catch (e) {}
-        godot = null
-        return { stopped: true, pid: pid, project_path: projectPath, managed: true }
+        return await stopManaged(exec)
       },
     }),
 
@@ -1441,6 +1174,7 @@ export function apply(ctx, config) {
       description: 'Read stdout/stderr collected from the Godot process launched by godot_run_project. Incremental: returns only output new since the previous call.',
       properties: {},
       async execute(args, exec) {
+        const godot = instances.get(ownerOf(exec))
         if (!godot) return { running: false, reason: 'no Godot process started by this plugin' }
         if (godot.external || !godot.handle) {
           return {
@@ -1479,12 +1213,12 @@ export function apply(ctx, config) {
       },
       timeoutMs: 60000,
       runtime: true,
-      async execute(args, exec) {
+      async execute(args, exec, port) {
         const command = String(args.command)
         const timeoutMs = args.timeout_ms || 15000
-        const resp = await runGameCommand(command, args.params || {}, timeoutMs, exec.signal)
+        const resp = await runGameCommand(command, args.params || {}, timeoutMs, exec.signal, port)
         if (resp && typeof resp.error === 'string' && /timeout|timed out/i.test(resp.error)) {
-          const trapped = debuggerTrapResult(command)
+          const trapped = debuggerTrapResult(command, instances.get(ownerOf(exec)))
           if (trapped !== null) return trapped
           return evalTimeoutResult(command, timeoutMs)
         }
@@ -1503,8 +1237,8 @@ export function apply(ctx, config) {
       },
       timeoutMs: 60000,
       runtime: true,
-      async execute(args, exec) {
-        const resp = await runGameCommand('screenshot', {}, 20000, exec.signal)
+      async execute(args, exec, port) {
+        const resp = await runGameCommand('screenshot', {}, 20000, exec.signal, port)
         if (resp && resp.success) return resp
         return { error: (resp && resp.error) || 'screenshot failed' }
       },
@@ -1528,7 +1262,7 @@ export function apply(ctx, config) {
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
         const gp = await resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
-        const argv = [gp, '--headless', '--path', projectPath]
+        const argv = []
         if (args.quit_after && Number(args.quit_after) > 0) argv.push('--quit-after', String(Math.floor(Number(args.quit_after))))
         if (args.scene) argv.push(String(args.scene))
         if (args.script) {
@@ -1536,66 +1270,23 @@ export function apply(ctx, config) {
           if (args.scene) return { error: 'pass either scene or script, not both' }
           argv.push('--script', script.startsWith('res://') ? script : 'res://' + script.replace(/^res:\/\//, ''))
         }
-        let handle
-        try {
-          handle = subprocess.spawn({
-            argv: argv,
-            cwd: projectPath,
-            stdio: {
-              stdin: 'ignore',
-              stdout: { collect: { maxBytes: 8 * 1024 * 1024 } },
-              stderr: { collect: { maxBytes: 8 * 1024 * 1024 } },
-            },
-            graceMs: 1000,
-            signal: exec.signal,
-          })
-        } catch (e) {
-          return { error: 'headless spawn failed: ' + (e && e.message) }
-        }
-        // Bounded run: a headless scene with no quit mechanism loops forever.
-        // Race the process against a deadline and terminate on timeout so the
-        // tool always returns instead of hanging the model.
-        const timeoutMs = Math.max(1, Number(args.timeout_ms) || 30000)
-        let timedOut = false
-        const killer = setTimeout(function () {
-          timedOut = true
-          try { handle.terminate() } catch (e) {}
-        }, timeoutMs)
-        let outcome
-        try {
-          outcome = await handle.done
-        } catch (e) {
-          outcome = { exitCode: -1, error: String((e && e.message) || e) }
-        }
-        clearTimeout(killer)
-        let out = ''
-        let err = ''
-        try {
-          if (handle.collected && handle.collected.stdout) out = handle.collected.stdout.readFrom(0).text || ''
-          if (handle.collected && handle.collected.stderr) err = handle.collected.stderr.readFrom(0).text || ''
-        } catch (e) {}
+        const run = await runHeadless(subprocess, gp, projectPath, argv, exec.signal, Number(args.timeout_ms) || 30000)
+        if (run.spawnError) return { error: 'headless spawn failed: ' + run.spawnError }
+        const { timedOut, exitCode, out, err } = run
         const diagnosis = diagnoseCrash(out, err)
-        // Lossless-JSON hardening: the DSH tool layer snapshots the returned
-        // object property-by-property and rejects ANY `undefined` property
-        // ("value is not lossless JSON") — unlike JSON.stringify, which would
-        // silently drop it. It also rejects non-finite numbers and -0. Never
-        // leave a field as undefined / NaN / -0 here.
-        let exitCode = null
-        if (typeof outcome.exitCode === 'number' && Number.isFinite(outcome.exitCode)) {
-          exitCode = Object.is(outcome.exitCode, -0) ? 0 : outcome.exitCode
-        }
         const result = {
+          cancelled: run.cancelled,
           success: !timedOut && exitCode === 0,
           timed_out: timedOut,
           project_path: projectPath,
           exit_code: exitCode,
-          argv: argv,
+          argv: run.argv,
           stdout: out,
           stderr: err,
           ...(diagnosis || {}),
         }
         if (timedOut) {
-          result.note = 'The headless run did not exit within the timeout and was killed. Add --quit-after to bound a scene/main-loop run, or make the script call get_tree().quit().'
+          result.note = 'The headless run did not exit within the timeout. Termination was requested. Add --quit-after to bound a scene/main-loop run, or make the script call get_tree().quit().'
         }
         return result
       },
@@ -1620,8 +1311,9 @@ export function apply(ctx, config) {
         const gp = await resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
         const ops = await resolveScriptFile('godot_operations.gd', args.ops_script)
-        const res = await runHeadless(gp, projectPath, ops, [String(args.operation), JSON.stringify(args.params || {})], exec.signal)
+        const res = await runHeadless(subprocess, gp, projectPath, ['--script', ops, String(args.operation), JSON.stringify(args.params || {})], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+        if (res.timedOut || res.cancelled) return { error: res.timedOut ? 'Godot timed out' : 'Godot cancelled', timed_out: res.timedOut, cancelled: res.cancelled }
         const text = (res.out || '').trim()
         let parsed = null
         let producedJson = false
@@ -1675,8 +1367,9 @@ export function apply(ctx, config) {
         const gp = await resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
         const vs = await resolveScriptFile('validate_script.gd', args.validate_script)
-        const res = await runHeadless(gp, projectPath, vs, ['res://' + scriptPath.replace(/^res:\/\//, '')], exec.signal)
+        const res = await runHeadless(subprocess, gp, projectPath, ['--script', vs, 'res://' + scriptPath.replace(/^res:\/\//, '')], exec.signal)
         if (res.spawnError) return { error: 'headless spawn failed: ' + res.spawnError }
+        if (res.timedOut || res.cancelled) return { error: res.timedOut ? 'Godot timed out' : 'Godot cancelled', timed_out: res.timedOut, cancelled: res.cancelled }
         const diagnosis = diagnoseCrash(res.out, res.err)
         const errors = []
         const lines = (res.err || '').split(/\r?\n/)
@@ -1695,7 +1388,7 @@ export function apply(ctx, config) {
           errors.push({ message: message, file: file, line: line })
         }
         return {
-          valid: errors.length === 0,
+          valid: res.exitCode === 0 && errors.length === 0 && res.out.split(/\r?\n/).includes('GB_SCRIPT_VALID'),
           script_path: scriptPath,
           error_count: errors.length,
           errors: errors,
@@ -1721,21 +1414,13 @@ export function apply(ctx, config) {
         const root = await getWorkspaceRoot(exec)
         const projectPath = args.project_path || root
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
-        const content = await readProjectFile(projectPath, 'project.godot')
-        if (content === null) return { error: 'project.godot not found at ' + projectPath }
-        let parsedValue = args.value
-        if (args.value_type !== 'raw') {
-          try { parsedValue = JSON.parse(args.value) } catch (e) { parsedValue = args.value }
+        let parsed = args.value
+        if (args.value_type !== 'raw' && args.value_type !== 'string') {
+          try { parsed = JSON.parse(args.value) } catch { /* plain text */ }
         }
-        const type = args.value_type === 'auto' ? undefined : args.value_type
-        const line = serializeGodotValue(parsedValue, type)
-        const next = setSectionKey(content, args.section, args.key, line)
-        try {
-          await writeProjectFile(projectPath, 'project.godot', next)
-        } catch (e) {
-          return { error: 'write failed: ' + String((e && e.message) || e) }
-        }
-        return { success: true, section: args.section, key: args.key, value: line, project_path: projectPath }
+        const value = serializeGodotValue(parsed, args.value_type === 'auto' ? undefined : args.value_type)
+        await editConfig(projectPath, text => ({text: setSetting(text,args.section,args.key,value)}))
+        return { success:true, section:args.section, key:args.key, value, project_path:projectPath }
       },
     }),
 
@@ -1754,39 +1439,23 @@ export function apply(ctx, config) {
         const root = await getWorkspaceRoot(exec)
         const projectPath = args.project_path || root
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
-        const content = await readProjectFile(projectPath, 'project.godot')
-        if (content === null) return { error: 'project.godot not found at ' + projectPath }
+        const key = args.name
         if (args.action === 'list') {
-          const block = getSection(content, 'autoload')
-          const autoloads = {}
-          if (block) {
-            for (const raw of block.split('\n')) {
-              const kv = raw.trim().match(/^([^=]+)=(.*)$/)
-              if (kv) autoloads[kv[1].trim()] = kv[2].trim()
-            }
+          const text = await readProjectFile(projectPath, 'project.godot')
+          if (text === null) return { error: 'project.godot not found' }
+          return { success:true, autoloads:settingsOf(text,'autoload') }
+        }
+        if (!key) return { error:'name is required' }
+        return editConfig(projectPath, text => {
+          const result = { success:true, name:key }
+          if (args.action === 'remove') {
+            const next = setSetting(text,'autoload',key,null)
+            return { text:next, result:{...result,removed:next !== text} }
           }
-          return { success: true, autoloads: autoloads }
-        }
-        if (!args.name) return { error: 'name is required for add/remove' }
-        if (args.action === 'add') {
-          if (!args.script_path) return { error: 'script_path is required for add' }
-          const star = args.enabled === false ? '' : '*'
-          const value = '"' + star + String(args.script_path) + '"'
-          const next = setSectionKey(content, 'autoload', args.name, value)
-          try {
-            await writeProjectFile(projectPath, 'project.godot', next)
-          } catch (e) {
-            return { error: 'write failed: ' + String((e && e.message) || e) }
-          }
-          return { success: true, name: args.name, path: star + args.script_path }
-        }
-        const next = removeSectionKey(content, 'autoload', args.name)
-        try {
-          await writeProjectFile(projectPath, 'project.godot', next)
-        } catch (e) {
-          return { error: 'write failed: ' + String((e && e.message) || e) }
-        }
-        return { success: true, name: args.name, removed: true }
+          if (!args.script_path) throw Error('script_path is required')
+          const path = (args.enabled === false ? '' : '*') + args.script_path
+          return { text:setSetting(text,'autoload',key,JSON.stringify(path)), result:{...result,path} }
+        })
       },
     }),
 
@@ -1806,68 +1475,28 @@ export function apply(ctx, config) {
         const root = await getWorkspaceRoot(exec)
         const projectPath = args.project_path || root
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
-        const content = await readProjectFile(projectPath, 'project.godot')
-        if (content === null) return { error: 'project.godot not found at ' + projectPath }
+        const key = args.action_name
         if (args.action === 'list') {
-          const block = getSection(content, 'input')
-          const actions = {}
-          if (block) {
-            for (const raw of block.split('\n')) {
-              const kv = raw.trim().match(/^([^=]+)=(.*)$/)
-              if (kv) actions[kv[1].trim()] = kv[2].trim()
-            }
-          }
-          return { success: true, actions: actions }
+          const text = await readProjectFile(projectPath, 'project.godot')
+          if (text === null) return { error: 'project.godot not found' }
+          return { success:true, actions:settingsOf(text,'input') }
         }
-        if (!args.action_name) return { error: 'action_name is required for add/remove' }
-        if (args.action === 'add') {
-          const deadzone = args.deadzone !== undefined ? args.deadzone : 0.5
-          const keycode = args.keycode !== undefined ? args.keycode : keyToGodotKeycode(args.key)
-          if (!keycode) return { error: 'unknown key: ' + args.key + ' (pass keycode explicitly)' }
-          const evt = inputEventObject(keycode)
-          const esc = args.action_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          const blockRe = new RegExp('^' + esc + '\\s*=\\s*\\{[\\s\\S]*?\\}\\s*$', 'm')
-          let next
-          const existing = content.match(blockRe)
-          if (existing) {
-            const block = existing[0]
-            const dzMatch = block.match(/"deadzone"\s*:\s*([\d.eE+-]+)/)
-            const dz = dzMatch ? dzMatch[1] : String(deadzone)
-            const eventsMatch = block.match(/"events"\s*:\s*\[([\s\S]*)\]\s*\}\s*$/)
-            const existingEvents = eventsMatch ? eventsMatch[1] : ''
-            let merged = existingEvents
-            const dup = new RegExp('"physical_keycode"\\s*:\\s*' + keycode + '\\b')
-            if (!dup.test(existingEvents)) {
-              merged = existingEvents.trim().length > 0 ? existingEvents + ', ' + evt : evt
-            }
-            const newBlock = merged.trim().length > 0
-              ? args.action_name + '={"deadzone": ' + dz + ', "events": [' + merged + ']}'
-              : args.action_name + '={"deadzone": ' + dz + '}'
-            next = content.replace(blockRe, newBlock)
-          } else {
-            next = setSectionKey(content, 'input', args.action_name,
-              '{"deadzone": ' + deadzone + ', "events": [' + evt + ']}')
+        if (!key) return { error:'action_name is required' }
+        return editConfig(projectPath, text => {
+          const result = { success:true, action:key }
+          if (args.action === 'remove') {
+            const next = setSetting(text,'input',key,null)
+            return { text:next, result:{...result,removed:next !== text} }
           }
-          try {
-            await writeProjectFile(projectPath, 'project.godot', next)
-          } catch (e) {
-            return { error: 'write failed: ' + String((e && e.message) || e) }
-          }
-          return { success: true, action: args.action_name, keycode: keycode, note: 'Godot 4 physical_keycode (KEY_SPECIAL=4194304)' }
-        }
-        const next = removeSectionKey(content, 'input', args.action_name)
-        try {
-          await writeProjectFile(projectPath, 'project.godot', next)
-        } catch (e) {
-          return { error: 'write failed: ' + String((e && e.message) || e) }
-        }
-        return { success: true, action: args.action_name, removed: true }
+          const {value, code} = editInput(settingsOf(text,'input')[key], args)
+          return { text:setSetting(text,'input',key,value), result:{...result,keycode:code} }
+        })
       },
     }),
 
     defineTool({
       name: 'godot_manage_export_presets',
-      description: 'List / add / remove export presets in export_presets.cfg. Add creates a bare [preset.<ts>] block with name/platform/runnable; fill in the platform options manually afterwards (or use the editor).',
+      description: 'List / add / remove export presets in export_presets.cfg. Add creates a numbered preset and its options. Configure platform-specific fields in the editor.',
       required: ['action'],
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'remove'], description: 'Operation' },
@@ -1880,40 +1509,13 @@ export function apply(ctx, config) {
         const root = await getWorkspaceRoot(exec)
         const projectPath = args.project_path || root
         if (!projectPath) return { error: 'project_path is required (workspace root unavailable)' }
+        const file = 'export_presets.cfg'
         if (args.action === 'list') {
-          const content = await readProjectFile(projectPath, 'export_presets.cfg')
-          if (content === null) return { success: true, presets: [] }
-          const presets = []
-          const names = Array.from(content.matchAll(/name="([^"]+)"/g), function (m) { return m[1] })
-          const platforms = Array.from(content.matchAll(/platform="([^"]+)"/g), function (m) { return m[1] })
-          for (let i = 0; i < names.length; i++) presets.push({ name: names[i], platform: platforms[i] || 'unknown' })
-          return { success: true, presets: presets }
+          const text = await readProjectFile(projectPath,file)
+          return { success:true, ...editPresets(text ?? '',args).result }
         }
-        if (args.action === 'add') {
-          if (!args.name || !args.platform) return { error: 'name and platform are required for add' }
-          const runnable = args.runnable ? 'true' : 'false'
-          const block = '\n[preset.' + Date.now() + ']\n\nname="' + args.name + '"\nplatform="' + args.platform + '"\nrunnable=' + runnable + '\n'
-          const existing = await readProjectFile(projectPath, 'export_presets.cfg')
-          const next = (existing || '') + block
-          try {
-            await writeProjectFile(projectPath, 'export_presets.cfg', next)
-          } catch (e) {
-            return { error: 'write failed: ' + String((e && e.message) || e) }
-          }
-          return { success: true, preset: args.name, platform: args.platform }
-        }
-        if (!args.name) return { error: 'name is required for remove' }
-        const content = await readProjectFile(projectPath, 'export_presets.cfg')
-        if (content === null) return { error: 'No export_presets.cfg found' }
-        const esc = args.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        const pattern = new RegExp('\\[preset\\.[^\\]]+\\]\\s*\\n[\\s\\S]*?name="' + esc + '"[\\s\\S]*?(?=\\[preset\\.|$)', 'g')
-        const next = content.replace(pattern, '')
-        try {
-          await writeProjectFile(projectPath, 'export_presets.cfg', next)
-        } catch (e) {
-          return { error: 'write failed: ' + String((e && e.message) || e) }
-        }
-        return { success: true, preset: args.name, removed: true }
+        const result = await editProjectFile(projectPath,file,text => editPresets(text ?? '',args))
+        return { success:true, ...result }
       },
     }),
 
@@ -1980,7 +1582,6 @@ export function apply(ctx, config) {
         const projectPath = String(args.project_path || '')
         const projectName = String(args.project_name || '')
         if (!projectPath || !projectName) return { error: 'project_path and project_name are required' }
-        await getWorkspaceRoot(exec) // prime sessionWorkspace for the fs sandbox policy
         await ensureDir(projectPath)
         const existing = await readProjectFile(projectPath, 'project.godot')
         if (existing !== null) return { error: 'project.godot already exists at ' + projectPath }
@@ -2021,12 +1622,17 @@ export function apply(ctx, config) {
         const gp = await resolveGodotPath(args.godot_path)
         if (!gp) return { error: GODOT_PATH_GUIDANCE }
         const flag = args.debug ? '--export-debug' : '--export-release'
-        const res = await runGodotHeadless(gp, projectPath, [flag, String(args.preset_name), String(args.output_path)], exec.signal)
+        const output = resolve(projectPath, args.output_path)
+        const before = outputStamp(output)
+        const res = await runHeadless(subprocess, gp, projectPath, [flag, String(args.preset_name), String(args.output_path)], exec.signal, 120000)
         if (res.spawnError) return { error: 'export spawn failed: ' + res.spawnError }
-        const failed = res.err.indexOf('ERROR') >= 0 && res.exitCode !== 0
+        if (res.timedOut || res.cancelled) return { error: res.timedOut ? 'Godot timed out' : 'Godot cancelled', timed_out: res.timedOut, cancelled: res.cancelled }
+        const after = outputStamp(output)
+        const written = after !== null && after !== before
         const diagnosis = diagnoseCrash(res.out, res.err)
         return {
-          success: !failed,
+          success: res.exitCode === 0 && written,
+          output_written: written,
           preset: args.preset_name,
           output: args.output_path,
           exit_code: res.exitCode,
@@ -2043,10 +1649,12 @@ export function apply(ctx, config) {
   // are left alone (they belong to the user/editor or another session).
   ctx.effect(function () {
     return function () {
-      if (godot && !godot.external && godot.handle) {
-        try { godot.handle.terminate() } catch (e) {}
+      for (const instance of instances.values()) {
+        if (!instance.external && instance.handle) {
+          try { instance.handle.terminate() } catch {}
+        }
       }
-      godot = null
+      instances.clear()
     }
   })
 

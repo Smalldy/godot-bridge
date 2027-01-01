@@ -1,19 +1,4 @@
-/**
- * decisionList / decisionAnswer handlers (T-195, extended by T-196).
- *
- * The two actions are transport only: decisionList sweeps the deadlines and
- * returns the queue, decisionAnswer forwards ONE answer (option or free text)
- * and returns the stored request. Every rule — one-shot answers, destructive
- * confirmation, timeout defaults, CAS — lives in decisions.mjs, so the tool,
- * the route and the panel cannot drift.
- *
- * T-196 adds two Server-side seams, both injected by api.mjs:
- *   - decorate(decision) attaches the timeout policy (autoRunAllowed) so the
- *     panel never promises an automatic choice the host would refuse;
- *   - applyAnswered / applyExpired execute the ACTION a decision stood for
- *     (create/start/reopen/delete/cancel) once, right after the answer or after
- *     the deadline applied a safe default, and message the asking Agent.
- */
+// Reads only project the saved queue. Dispatch owns deadline processing.
 export function createDecisionActions(deps) {
   const decisions = deps.decisions
   const ok = deps.ok
@@ -25,19 +10,10 @@ export function createDecisionActions(deps) {
   const policyView = typeof deps.policyView === 'function' ? deps.policyView : null
   const decorate = typeof deps.decorate === 'function' ? deps.decorate : function (decision) { return decision }
   const applyAnswered = typeof deps.applyAnswered === 'function' ? deps.applyAnswered : null
-  const applyExpired = typeof deps.applyExpired === 'function' ? deps.applyExpired : null
 
   /** The pending queue (or one status / all), with the typed counts. */
   async function decisionList(source, context, projectPath, now) {
     const input = source === undefined || source === null ? {} : source
-    const swept = await decisions.sweep(projectPath, { now: now })
-    if (swept.ok !== true) return swept
-    // A poll is also the host tick: a deadline that passed applies its safe
-    // default exactly once (the sweep only reports the records it just expired).
-    let applied = []
-    if (applyExpired !== null && Array.isArray(swept.expired) && swept.expired.length > 0) {
-      applied = await applyExpired(projectPath, swept.expired)
-    }
     const status = typeof input.decisionStatus === 'string' && input.decisionStatus !== '' ? input.decisionStatus : 'pending'
     const listed = await decisions.list(projectPath, { status: status, limit: input.limit })
     if (listed.ok !== true) return listed
@@ -47,8 +23,9 @@ export function createDecisionActions(deps) {
       // T-235: the queue generation this answer describes. Both client surfaces
       // compare it against the one they already show and drop an older answer.
       decisionRevision: Number.isFinite(listed.revision) ? listed.revision : null,
-      expired: (Array.isArray(swept.expired) ? swept.expired : []).map(decorate),
-      applied: applied,
+      // Legacy clients expect arrays. No actions run during a read.
+      expired: [],
+      applied: [],
       serverTime: new Date(now).toISOString(),
     })
   }

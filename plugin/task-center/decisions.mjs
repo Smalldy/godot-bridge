@@ -707,12 +707,11 @@ export function createDecisionStore(io, options) {
         outcome = failure('decision-cancelled', 'decision ' + id + ' was cancelled')
         return null
       }
-      // A request whose deadline passed while the answer was in flight expires
-      // instead of accepting the late answer: the browser countdown is advisory.
+      // A late answer cannot consume the timeout. Only the dispatch sweep may
+      // persist expiry and run the safe default for the committed transition.
       if (isDue(record, now)) {
-        applyTimeout(record, nowIso)
         outcome = failure('decision-expired', 'decision ' + id + ' reached its deadline')
-        return store
+        return null
       }
       const option = textOf(source.option, 64)
       const text = textOf(source.text, MAX_DECISION_TEXT)
