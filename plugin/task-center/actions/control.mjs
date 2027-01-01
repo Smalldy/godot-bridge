@@ -49,8 +49,9 @@ export function createControlActions(deps) {
 
   async function tick(source, context, projectPath) {
     if (scheduler === null) return failure('no-scheduler', 'the dispatcher is not available in this profile')
-    const archiveResult = await maybeArchive(projectPath)
-    return ok({ tick: await scheduler.settle(projectPath), archive: archiveResult })
+    const tick = await scheduler.settle(projectPath)
+    const archive = tick.ok && !tick.skipped ? await maybeArchive(projectPath) : null
+    return ok({ tick, archive })
   }
 
   return { pause: pause, settings: settings, tick: tick }

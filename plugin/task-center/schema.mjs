@@ -337,6 +337,7 @@ function normaliseProbe(raw) {
   if (command === '') return null
   const id = typeof raw.id === 'string' && raw.id.trim() !== '' ? raw.id.trim() : null
   const out = { id: id, command: command }
+  if (Number.isSafeInteger(raw.expectedExitCode)) out.expectedExitCode = raw.expectedExitCode
   if (Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0) out.timeoutMs = Math.floor(raw.timeoutMs)
   return out
 }
@@ -401,6 +402,10 @@ export function validateVerification(raw) {
       return { ok: false, code: 'invalid-verification', message: 'duplicate probe id ' + JSON.stringify(id) }
     }
     const probe = { id: id, command: command }
+    if (entry.expectedExitCode !== undefined) {
+      if (!Number.isSafeInteger(entry.expectedExitCode)) return { ok: false, code: 'invalid-verification', message: 'probe.expectedExitCode must be an integer' }
+      probe.expectedExitCode = entry.expectedExitCode
+    }
     if (entry.timeoutMs !== undefined && entry.timeoutMs !== null) {
       if (!Number.isFinite(entry.timeoutMs) || entry.timeoutMs <= 0 || entry.timeoutMs > VERIFICATION_LIMITS.timeoutMs) {
         return {

@@ -157,7 +157,7 @@ export function createReviewVerdictActions(deps) {
     if (action === 'approveReview' && candidateWorkflow) {
       const candidateStarted = Date.now()
       const boundedCandidate = await boundedAwait(
-        () => serialised(() => merger.createCandidate(reviewTask, projectPath, { worktreeRoot: worktreeRootOf(read.board) })),
+        () => serialised(() => merger.createCandidate(reviewTask, projectPath, { worktreeRoot: worktreeRootOf(read.board) }), deps.targetKey(projectPath, reviewTask)),
         actionTimeoutMs,
       )
       if (boundedCandidate.timedOut === true) {
@@ -330,7 +330,7 @@ export function createReviewVerdictActions(deps) {
       if (candidate !== null && candidateWorkflow) {
         const discardStarted = Date.now()
         await boundedAwait(
-          () => serialised(() => merger.discardCandidate(result.task, projectPath, { worktreeRoot: worktreeRootOf(read.board) })),
+          () => serialised(() => merger.discardCandidate(result.task, projectPath, { worktreeRoot: worktreeRootOf(read.board) }), deps.targetKey(projectPath, result.task)),
           actionTimeoutMs,
         )
         if (Date.now() - discardStarted > actionTimeoutMs) actionTimeoutFailure('approveReview discard candidate', id, discardStarted)

@@ -118,7 +118,7 @@ export function createMergeActions(deps) {
       if (recorded.ok !== true) return recorded
       emitActivity(context, 'merge', 'rejected', id)
       return ok({ task: recorded.task, events: recorded.events, merge: recorded.task === null ? null : recorded.task.merge })
-    })
+    }, await mergeQueueKey(projectPath, id))
   }
 
   /** The stage children the card's records currently name (reviewer + tester). */
@@ -321,7 +321,7 @@ export function createMergeActions(deps) {
         provisioned: provisioned,
         stage: provisioned,
       })
-    })
+    }, await mergeQueueKey(projectPath, id))
   }
 
   return { mergeRequest: mergeRequest, rejectMerge: rejectMerge, refreshMerge: refreshMerge }

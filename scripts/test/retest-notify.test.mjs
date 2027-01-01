@@ -24,7 +24,7 @@ assert.equal(missing.code, 'agent-runtime-unavailable')
 
 // The branch must use the worker notification, never the merge-outcome mailbox:
 // task.merge.status is still open on a host retest failure.
-const source = readFileSync(new URL('../../plugin/task-center/api.mjs', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../../plugin/task-center/merge-queue.mjs', import.meta.url), 'utf8')
 const start = source.indexOf('if (retestFailed) {')
 const end = source.indexOf('recorded.candidate = rebuilt', start)
 assert.ok(start >= 0 && end > start, 'retest branch exists')

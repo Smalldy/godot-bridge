@@ -15,7 +15,7 @@ function check(label, condition, detail) {
   console.log((condition ? 'PASS' : 'FAIL') + '  ' + label + (condition || detail === undefined ? '' : '  -> ' + detail))
 }
 
-const rig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents() })
+const rig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents({ children: ['session-abcdef12'] }) })
 rig.ctx.tools = {
   register(tool) {
     rig.tool = tool
@@ -151,8 +151,8 @@ check(
   check('the skill keeps user-only panel actions hidden from the tool', content.indexOf('工具不暴露') >= 0, content.slice(-600))
 }
 check(
-  'the tool exposes the isolated DSH harness',
-  ['harnessStart', 'harnessStop', 'harnessRestart', 'harnessStatus', 'harnessSmoke'].every((action) => actions.indexOf(action) >= 0),
+  'the tool excludes the developer harness',
+  ['harnessStart', 'harnessStop', 'harnessRestart', 'harnessStatus', 'harnessSmoke'].every((action) => actions.indexOf(action) < 0),
   actions.join(','),
 )
 check('user-owned approval and settings are hidden from the tool', actions.indexOf('approveStart') < 0 && actions.indexOf('rejectStart') < 0 && actions.indexOf('settings') < 0, actions.join(','))
@@ -263,7 +263,7 @@ check('create is not concurrency safe', rig.tool.isConcurrencySafe({ action: 'cr
 
 // ── the merge/verdict boundaries at the tool level (v3) ─────────────────────
 {
-  const mergeRig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents() })
+  const mergeRig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents({ children: ['session-abcdef12'] }) })
   mergeRig.ctx.tools = {
     register(tool) {
       mergeRig.tool = tool
@@ -458,7 +458,7 @@ check('create is not concurrency safe', rig.tool.isConcurrencySafe({ action: 'cr
 
 // ── T-207: the needs-decision contract survives the tool envelope ──────────
 {
-  const contractRig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents() })
+  const contractRig = createRig({ allowSpawn: false, taskAgents: createFakeTaskAgents({ children: ['session-contract'] }) })
   contractRig.ctx.tools = {
     register(tool) {
       contractRig.tool = tool

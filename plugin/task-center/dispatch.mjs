@@ -2200,7 +2200,7 @@ export function createDispatcher(ctx, options) {
   const boot = bootId()
   // Cross-process leader gate. No lease configured (direct tests/users) keeps the
   // old single-host behaviour; the production row injects a per-project registry.
-  const leaseGate = createLeaseGate({ leases: opts.leases === undefined ? null : opts.leases, owner: boot })
+  const leaseGate = opts.leaseGate ?? createLeaseGate({ leases: opts.leases === undefined ? null : opts.leases, owner: boot })
   // Startup/periodic merge-journal reconciliation. Injected so direct dispatcher
   // users/tests do not need a journal; the production row wires it before a tick.
   const reconcile = typeof opts.reconcile === 'function' ? opts.reconcile : null
@@ -2211,6 +2211,9 @@ export function createDispatcher(ctx, options) {
   // worker child under the card's own root Agent; a profile without it leaves
   // tasks pending with a typed 'agent-runtime-unavailable' skip.
   const taskAgents = opts.taskAgents === undefined || opts.taskAgents === null ? null : opts.taskAgents
+  const listAgents = taskAgents?.listAgentsFor || taskAgents?.listFor
+    ? rootId => (taskAgents.listAgentsFor ?? taskAgents.listFor).call(taskAgents, rootId)
+    : null
   // The in-memory activity ring the snapshot exposes. Null is a normal setup
   // (direct dispatcher users) and simply records nothing.
   const activity = opts.activity === undefined || opts.activity === null ? null : opts.activity
@@ -2237,9 +2240,11 @@ export function createDispatcher(ctx, options) {
     } catch (error) {}
   }
 
+  let stopped = false
+  let idle = Promise.resolve()
   const memory = {
     sweeping: false,
-    rerun: null,
+    rerun: new Set(),
     timer: null,
     lastTickAt: null,
     lastError: null,
@@ -2320,16 +2325,17 @@ export function createDispatcher(ctx, options) {
     }
   }
 
-  function releaseTaskLocks(taskId) {
-    const result = locks.releaseTask(state.memory.locks, taskId)
-    if (result.ok === true) state.memory.locks = result.locks
+  function releaseTaskLocks(projectPath, taskId) {
+    const result = locks.releaseTask(state.locksFor(projectPath).locks, taskId)
+    if (result.ok === true) state.locksFor(projectPath).locks = result.locks
   }
 
-  function scheduleRerun(projectPath) {
+  function scheduleRerun() {
     if (memory.timer !== null) return
     const timer = setTimeout(function () {
       memory.timer = null
-      void kick(projectPath)
+      const next = memory.rerun.values().next()
+      if (!next.done) void kick(next.value)
     }, RERUN_DELAY_MS)
     if (typeof timer.unref === 'function') timer.unref()
     memory.timer = timer
@@ -2338,12 +2344,13 @@ export function createDispatcher(ctx, options) {
   /** Ask for a pass. Safe to call from a write hook or an event listener: it
    * never overlaps a pass and never throws. */
   function kick(projectPath) {
+    if (stopped) return Promise.resolve({ ok: true, skipped: 'disposed' })
     const project = typeof projectPath === 'string' && projectPath.length > 0 ? projectPath : projectOf()
     if (typeof project !== 'string' || project.length === 0) {
       return Promise.resolve({ ok: true, skipped: 'unknown-project' })
     }
     if (memory.sweeping) {
-      memory.rerun = project
+      memory.rerun.add(project)
       return Promise.resolve({ ok: true, skipped: 'already-sweeping' })
     }
     return tick(project)
@@ -2388,7 +2395,7 @@ export function createDispatcher(ctx, options) {
     for (const rootId of roots) {
       let rows = null
       try {
-        if (typeof taskAgents.listAgentsFor === 'function') rows = await taskAgents.listAgentsFor(rootId)
+        if (typeof listAgents === 'function') rows = await listAgents(rootId)
         else if (taskAgents.runtime !== null && taskAgents.runtime !== undefined && typeof taskAgents.runtime.list === 'function') rows = await taskAgents.runtime.list()
       } catch (error) {
         rows = null
@@ -2443,8 +2450,8 @@ export function createDispatcher(ctx, options) {
     })
     if (next === null) return board
     for (const id of planned.renewed) {
-      const renewed = locks.renewTask(state.memory.locks, id, now, TASK_LEASE_MS)
-      if (renewed.ok === true) state.memory.locks = renewed.locks
+      const renewed = locks.renewTask(state.locksFor(projectPath).locks, id, now, TASK_LEASE_MS)
+      if (renewed.ok === true) state.locksFor(projectPath).locks = renewed.locks
     }
     return next
   }
@@ -2573,7 +2580,7 @@ export function createDispatcher(ctx, options) {
   /** Restore the in-memory lock table from running tasks after a plugin reload
    * in the same process. Without this, a reload would silently drop the locks a
    * still-running worker believes it owns, and the next task could take them. */
-  function restoreLocks(board) {
+  function restoreLocks(projectPath, board) {
     for (const task of board.tasks) {
       if (task.status !== 'running' || task.writeFiles.length === 0) continue
       // T-131: an investigation only READS in a disposable detached scratch; it
@@ -2582,18 +2589,18 @@ export function createDispatcher(ctx, options) {
       if (task.kind === 'investigate') continue
       if (task.dispatch === null || task.dispatch.host !== boot) continue
       const missing = task.writeFiles.filter((path) => {
-        const held = state.memory.locks[path]
+        const held = state.locksFor(projectPath).locks[path]
         return held === undefined || String(held.taskId) !== String(task.id)
       })
       if (missing.length === 0) continue
       const acquired = locks.acquire(
-        state.memory.locks,
+        state.locksFor(projectPath).locks,
         task.writeFiles,
         { taskId: task.id, agent: task.assignee === null ? null : task.assignee.name },
         state.clock(),
         TASK_LEASE_MS,
       )
-      if (acquired.ok === true && acquired.granted === true) state.memory.locks = acquired.locks
+      if (acquired.ok === true && acquired.granted === true) state.locksFor(projectPath).locks = acquired.locks
     }
   }
 
@@ -2623,7 +2630,7 @@ export function createDispatcher(ctx, options) {
       if (next !== null) {
         current = next
         for (const task of stale) {
-          releaseTaskLocks(task.id)
+          releaseTaskLocks(projectPath, task.id)
           const after = model.findTask(current, task.id)
           if (after === undefined) continue
           emit('interrupted', 'host', {
@@ -2722,7 +2729,7 @@ export function createDispatcher(ctx, options) {
       if (next !== null) {
         current = next
         for (const entry of handover) {
-          releaseTaskLocks(entry.id)
+          releaseTaskLocks(projectPath, entry.id)
           const stopped = entry.holder === null || entry.holder.session === undefined || entry.holder.session === null ? false : await stopAgent(String(entry.holder.session))
           emit('lease-handover', 'host', {
             taskId: entry.id,
@@ -2848,7 +2855,7 @@ export function createDispatcher(ctx, options) {
    * renewed here instead of being judged silent.
    */
   async function renewStageActivityFromTree(board, now) {
-    if (taskAgents === null || taskAgents === undefined || typeof taskAgents.listAgentsFor !== 'function') return 0
+    if (taskAgents === null || taskAgents === undefined || typeof listAgents !== 'function') return 0
     if (board === null || board === undefined || Array.isArray(board.tasks) === false) return 0
     const byRoot = new Map()
     for (const task of board.tasks) {
@@ -2863,7 +2870,7 @@ export function createDispatcher(ctx, options) {
     for (const [rootId, tasks] of byRoot) {
       let rows = null
       try {
-        rows = await taskAgents.listAgentsFor(rootId)
+        rows = await listAgents(rootId)
       } catch (error) {
         rows = null
       }
@@ -2918,7 +2925,7 @@ export function createDispatcher(ctx, options) {
     if (taskAgents === null || taskAgents === undefined) return null
     let rows = null
     try {
-      rows = typeof taskAgents.listAgentsFor === 'function' ? await taskAgents.listAgentsFor(rootId) : null
+      rows = typeof listAgents === 'function' ? await listAgents(rootId) : null
     } catch (error) {
       rows = null
     }
@@ -3123,7 +3130,7 @@ export function createDispatcher(ctx, options) {
     const stopped = typeof holder === 'string' && holder !== '' ? await stopAgent(holder) : false
     const worktree = typeof task.worktree === 'string' && task.worktree !== '' ? task.worktree : null
     const removed = worktree !== null ? await removeWorktree(gitFacade(), projectPath, worktree) : null
-    releaseTaskLocks(String(taskId))
+    releaseTaskLocks(projectPath, String(taskId))
     // state.apply's mutator contract is a { ok, board, events } ENVELOPE (unlike
     // applyReap, which takes a bare board). The CAS re-check inside the write is
     // what keeps a card that already left running (a submit landed while the
@@ -3456,16 +3463,18 @@ export function createDispatcher(ctx, options) {
    */
   async function dispatchWithAgent(task, project, dispatch, reserved, workerConfig) {
     if (taskAgents === null || taskAgents.available !== true) return { id: task.id, skipped: 'agent-runtime-unavailable', message: 'the root Agent subagent runtime is not ready' }
-    const cardSession = typeof task.ownerSession === 'string' && task.ownerSession !== '' ? task.ownerSession : taskAgents.rootId !== null ? taskAgents.rootId : selfSessionId
+    const cardSession = typeof task.ownerSession === 'string' && task.ownerSession !== '' ? task.ownerSession : taskAgents.rootId ?? selfSessionId
+    const root = taskAgents.rootFor ? taskAgents.rootFor(cardSession) : taskAgents.root
     if (cardSession === null) return { id: task.id, skipped: 'no-root-session', message: 'the task has no root Session to be owned by' }
+    if (taskAgents.rootFor && !root) return { id: task.id, skipped: 'agent-runtime-unavailable', message: 'the card owner session has ended' }
     if (task.writeFiles.length > 0) {
-      const conflicts = locks.conflictsFor(state.memory.locks, task.writeFiles, 'task:' + task.id)
+      const conflicts = locks.conflictsFor(state.locksFor(project).locks, task.writeFiles, 'task:' + task.id)
       if (conflicts.length > 0) return { id: task.id, skipped: 'files-busy', conflicts: conflicts }
     }
     let lockPaths = []
     if (task.kind !== 'investigate' && task.writeFiles.length > 0) {
       const acquired = locks.acquire(
-        state.memory.locks,
+        state.locksFor(project).locks,
         task.writeFiles,
         { taskId: task.id, agent: 'worker-' + String(task.id) },
         state.clock(),
@@ -3474,7 +3483,7 @@ export function createDispatcher(ctx, options) {
       if (acquired.ok !== true || acquired.granted !== true) {
         return { id: task.id, skipped: 'files-busy', conflicts: acquired.conflicts === undefined ? [] : acquired.conflicts }
       }
-      state.memory.locks = acquired.locks
+      state.locksFor(project).locks = acquired.locks
       lockPaths = acquired.paths
     }
     let worktree
@@ -3484,13 +3493,17 @@ export function createDispatcher(ctx, options) {
       worktree = worktreeFallback('worktree-error', String((error && error.message) || error))
     }
     if (worktree.error !== null) {
-      releaseTaskLocks(task.id)
+      releaseTaskLocks(project, task.id)
       return {
         id: task.id,
         skipped: isTransientEnvironmentCode(worktree.code) ? 'environment-dirty' : 'worktree-unavailable',
         reason: String(worktree.code),
         detail: String(worktree.message),
       }
+    }
+    if (stopped) {
+      releaseTaskLocks(project, task.id)
+      return { id: task.id, skipped: 'disposed' }
     }
     // T-214: the worker must start in the worktree THIS attempt prepared. The
     // board row still carries the previous attempt's worktree (null on a first
@@ -3505,12 +3518,12 @@ export function createDispatcher(ctx, options) {
         : task
     const brief = task.kind === 'investigate'
       ? investigationBriefFor(task, project, { path: worktree.path, base: worktree.base, target: worktree.target })
-      : briefFor(spawnTask, project, taskAgents.root === null ? 'lead' : String(taskAgents.root.name || 'lead'), workerConfig)
+      : briefFor(spawnTask, project, String(root?.name || 'lead'), workerConfig)
     let spawned
     try {
       spawned = await taskAgents.startWorker(spawnTask, brief)
     } catch (error) {
-      releaseTaskLocks(task.id)
+      releaseTaskLocks(project, task.id)
       await removeWorktree(gitFacade(), project, worktree.path)
       return { id: task.id, skipped: 'spawn-failed', message: String((error && error.message) || error) }
     }
@@ -3523,8 +3536,8 @@ export function createDispatcher(ctx, options) {
           session: spawned.agentId,
           via: 'spawn',
           host: boot,
-          lead: taskAgents.root === null ? null : String(taskAgents.root.name || 'lead'),
-          leadSession: taskAgents.rootId,
+          lead: root ? String(root.name || 'lead') : null,
+          leadSession: cardSession,
           cardSession: cardSession,
           project: project,
           worktree: worktree,
@@ -3537,7 +3550,7 @@ export function createDispatcher(ctx, options) {
     }
     if (claimed === null || claimed.failed !== undefined) {
       const message = claimed === null ? 'claim failed' : String(claimed.failed.message || 'claim failed')
-      releaseTaskLocks(task.id)
+      releaseTaskLocks(project, task.id)
       await taskAgents.release(spawned.agentId)
       await removeWorktree(gitFacade(), project, worktree.path)
       return { id: task.id, error: message, skipped: 'claim-failed' }
@@ -3564,13 +3577,17 @@ export function createDispatcher(ctx, options) {
   }
 
   async function tick(projectPath) {
+    if (stopped) return { ok: true, skipped: 'disposed' }
     const project = typeof projectPath === 'string' && projectPath.length > 0 ? projectPath : projectOf()
     if (typeof project !== 'string' || project.length === 0) return { ok: true, skipped: 'unknown-project' }
     if (memory.sweeping) {
-      memory.rerun = project
+      memory.rerun.add(project)
       return { ok: true, skipped: 'already-sweeping' }
     }
+    memory.rerun.delete(project)
     memory.sweeping = true
+    let finish
+    idle = new Promise(resolve => { finish = resolve })
     const now = state.clock()
     const results = []
     let paused = false
@@ -3578,6 +3595,7 @@ export function createDispatcher(ctx, options) {
       // One project has one leader. A refused claim means another live host owns
       // this project; do not read/reap/claim its cards from here.
       const leadership = await leaseGate.claim(project)
+      if (stopped) return { ok: true, skipped: 'disposed' }
       if (leadership.leader !== true) {
         memory.lastError = String(leadership.message || 'another host holds the project lease')
         return {
@@ -3597,13 +3615,14 @@ export function createDispatcher(ctx, options) {
           memory.lastError = 'merge reconcile failed: ' + String((error && error.message) || error)
         }
       }
-      state.sweepLocks()
+      if (stopped) return { ok: true, skipped: 'disposed' }
+      state.sweepLocks(project)
       const read = await state.read(project)
       if (read.failed !== null) {
         memory.lastError = read.failed.message
         return { ok: false, code: read.failed.code, message: read.failed.message }
       }
-      restoreLocks(read.board)
+      restoreLocks(project, read.board)
       // The host heartbeat runs FIRST: a task still inside its lease must not be
       // reaped merely because its worker produced no tool calls for a while.
       let current = await applyHeartbeat(project, read.board, now)
@@ -3611,6 +3630,7 @@ export function createDispatcher(ctx, options) {
       // T-197: dev/review/test timeouts ASK before anything stops. A question is
       // never a block, a continue never restarts the worker, and no path here
       // disposes a live stage child.
+      if (stopped) return { ok: true, skipped: 'disposed' }
       const stageSweep = await sweepStageTimeouts(project, current, now)
       for (const id of stageSweep.reminded) results.push({ id: id, stage: 'reminded' })
       for (const id of stageSweep.decisions) results.push({ id: id, stage: 'asked' })
@@ -3640,7 +3660,7 @@ export function createDispatcher(ctx, options) {
       const ready = model.readyTasks(current)
       const reserved = new Set()
       for (const candidate of ready) {
-        if (slots <= 0) break
+        if (stopped || slots <= 0) break
         const task = model.findTask(current, candidate.id)
         if (task === undefined || task.status !== 'pending') continue
         // One task, one live agent: a task requeued after a handover must not be
@@ -3681,11 +3701,8 @@ export function createDispatcher(ctx, options) {
       memory.lastTickAt = state.clock()
       memory.ticks += 1
       memory.lastResults = results
-      if (memory.rerun !== null) {
-        const project = memory.rerun
-        memory.rerun = null
-        scheduleRerun(project)
-      }
+      if (!stopped && memory.rerun.size) scheduleRerun()
+      finish()
     }
   }
 
@@ -3701,12 +3718,16 @@ export function createDispatcher(ctx, options) {
     return tick(projectPath)
   }
 
-  function dispose() {
+  async function dispose(maintenance) {
+    stopped = true
+    memory.rerun.clear()
     if (memory.timer !== null) {
       clearTimeout(memory.timer)
       memory.timer = null
     }
-    void leaseGate.releaseAll()
+    // The old host retains its lease until outstanding writes have settled.
+    await Promise.all([idle, maintenance])
+    await leaseGate.releaseAll()
   }
 
   return {

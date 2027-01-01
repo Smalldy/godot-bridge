@@ -978,7 +978,7 @@ console.log('\n# single writer')
   const directory = fileURLToPath(new URL('../../plugin/task-center/', import.meta.url))
   // board.mjs is the one documented exception: it may rewrite a status while
   // migrating a v1 board or normalising a board it could not understand.
-  const files = ['service.mjs', 'merge.mjs', 'api.mjs', 'handoff.mjs', 'dispatch.mjs', 'state-machine.mjs']
+  const files = ['service.mjs', 'merge.mjs', 'merge-queue.mjs', 'api.mjs', 'handoff.mjs', 'dispatch.mjs', 'state-machine.mjs']
   for (const name of readdirSync(directory + 'actions')) if (name.endsWith('.mjs')) files.push('actions/' + name)
   const offenders = []
   for (const name of files) {
@@ -1007,7 +1007,7 @@ console.log('\n# single writer')
 
   // A refusal returned from inside board.tasks.map() becomes a task element and
   // dies as invalid-task; it must leave the writeTask mutator as { ok:false }.
-  const apiSource = readFileSync(directory + 'api.mjs', 'utf8')
+  const apiSource = readFileSync(directory + 'merge-queue.mjs', 'utf8')
   check(
     'the base-only drift refusal leaves the mutator as a typed refusal',
     apiSource.indexOf('return { ok: false, code: driftEvent.code, message: driftEvent.message }') >= 0 && apiSource.indexOf('return driftEvent') < 0,

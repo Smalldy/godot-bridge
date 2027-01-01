@@ -1,5 +1,5 @@
 // Activation test: the task-center row must wire its tool, routes, timer, event
-// listener, runtime skill and always-on rules without a live host. This is the
+// listener, on-demand guide without a live host. This is the
 // seam unit tests skip.
 
 import { register } from 'node:module'
@@ -94,11 +94,13 @@ const ctx = {
   },
 }
 
+await apply(null, { taskCenterEnabled: false })
+check('disabled task center touches no host services', !tools.length && !routes.length && !effects.length)
 let activationError = null
 // T-104: Cordis-shaped strict context - an undeclared service read throws.
 const strictCtx = createStrictCtx(ctx, ['fs', 'sandboxPolicy', 'tools', 'webServer'])
 try {
-  apply(strictCtx)
+  await apply(strictCtx)
 } catch (error) {
   activationError = error
 }
@@ -143,8 +145,8 @@ check('a host-driven auto-merge sweep is installed', effects.some((label) => lab
 check('the tool action enum includes start and pause', tools[0].parameters.action.enum.indexOf('start') >= 0 && tools[0].parameters.action.enum.indexOf('pause') >= 0)
 check('the tool action enum no longer includes setStatus', tools[0].parameters.action.enum.indexOf('setStatus') < 0)
 check(
-  'the tool action enum includes the isolated DSH harness',
-  ['harnessStart', 'harnessStop', 'harnessRestart', 'harnessStatus', 'harnessSmoke'].every((action) => tools[0].parameters.action.enum.indexOf(action) >= 0),
+  'the tool excludes the developer harness',
+  ['harnessStart', 'harnessStop', 'harnessRestart', 'harnessStatus', 'harnessSmoke'].every((action) => tools[0].parameters.action.enum.indexOf(action) < 0),
   tools[0].parameters.action.enum.join(','),
 )
 check(
@@ -308,21 +310,9 @@ check(
   check('the body keeps the Godot launch rule', generated.indexOf('pwsh') >= 0 && generated.indexOf('sandbox-crash') >= 0)
 }
 
-// ── the always-on rules: four lines, namespaced, ordered after the main row ──
-{
-  const section = promptSections[0] === undefined ? {} : promptSections[0]
-  check('the row adds exactly one always-on section', promptSections.length === 1, String(promptSections.length))
-  check('the section name is namespaced to this plugin', typeof section.name === 'string' && section.name.indexOf('godot-bridge:') === 0, String(section.name))
-  check('the section sits after the main row sections', section.order === 155, String(section.order))
-  const text = typeof section.text === 'string' ? section.text : ''
-  check(
-    'the rules cover the four things an agent must never get wrong',
-    ['start', 'needs-consent', 'reviewer', 'tester', 'worktree', 'target', '.agents/tasks.json'].every((needle) => text.indexOf(needle) >= 0),
-    text,
-  )
-  check('the rules point at the skill', text.indexOf(SKILL_NAME) >= 0, text)
-  check('the rules stay short', text.length < 900, String(text.length))
-}
+check('no task center text is added to unrelated sessions', promptSections.length === 0)
+check('both test arrays declare the same evidence fields', ['probes', 'adversarial'].every((key) =>
+  ['id', 'command', 'exitCode', 'timedOut', 'tail'].every((name) => tools[0].parameters[key].items.properties[name])))
 
 // ── the tool description is a router, not the manual ────────────────────────
 {
@@ -464,7 +454,7 @@ check('teardown disposes the skill registration', skillDisposals.length === 1 &&
   }
   let secondError = null
   try {
-    apply(createStrictCtx(secondCtx, ['fs', 'sandboxPolicy', 'tools', 'webServer']))
+    await apply(createStrictCtx(secondCtx, ['fs', 'sandboxPolicy', 'tools', 'webServer']))
   } catch (error) {
     secondError = error
   }
@@ -506,15 +496,15 @@ check('teardown disposes the skill registration', skillDisposals.length === 1 &&
   }
   let thirdError = null
   try {
-    apply(createStrictCtx(thirdCtx, ['fs', 'sandboxPolicy', 'tools', 'webServer']))
+    await apply(createStrictCtx(thirdCtx, ['fs', 'sandboxPolicy', 'tools', 'webServer']))
   } catch (error) {
     thirdError = error
   }
   check('a host without the skills/systemPrompt services still activates', thirdError === null, thirdError && thirdError.stack)
   check('the tool and routes still wire up without the guide services', thirdTools.length === 1 && thirdRoutes.length === 8, String(thirdTools.length) + '/' + String(thirdRoutes.length))
   check(
-    'both optional services are requested through inject',
-    requested.indexOf('skills') >= 0 && requested.indexOf('systemPrompt') >= 0,
+    'only the on-demand guide requests a service',
+    requested.indexOf('skills') >= 0 && requested.indexOf('systemPrompt') < 0,
     requested.join('|'),
   )
 }
@@ -552,7 +542,7 @@ check('teardown disposes the skill registration', skillDisposals.length === 1 &&
   // The real wrapper: apply(null) cannot activate, so it must throw AND log.
   let threw = false
   try {
-    apply(null)
+    await apply(null)
   } catch (error) {
     threw = true
   }

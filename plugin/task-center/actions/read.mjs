@@ -47,8 +47,7 @@ export function createReadActions(deps) {
   async function locksAction(source, context, projectPath, now) {
     const read = await readBoardOrFail(projectPath)
     if (read.failed !== undefined) return read.failed
-    state.sweepLocks()
-    return ok({ locks: locks.view(state.memory.locks, read.board, now) })
+    return ok({ locks: locks.view(state.visibleLocks(projectPath, read.board, now), read.board, now) })
   }
 
   async function list(source, context, projectPath, now) {
@@ -77,7 +76,7 @@ export function createReadActions(deps) {
     }
     return ok({
       task: Object.assign(detailOf(read.board, task, now), { candidate: candidateOf(projectPath, read.board, task) }),
-      locks: locks.view(state.memory.locks, read.board, now).filter((lock) => lock.taskId === task.id),
+      locks: locks.view(state.visibleLocks(projectPath, read.board, now), read.board, now).filter((lock) => lock.taskId === task.id),
     })
   }
 

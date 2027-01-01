@@ -7,7 +7,7 @@ const board = {
     { id: 'T-2', status: 'done', title: 'two' },
   ],
 }
-const state = { memory: { locks: [] }, sweepLocks() { this.swept = true } }
+const state = { visibleLocks() { return {} } }
 const model = {
   summary: (source, task) => ({ id: task.id, status: task.status }),
   counts: () => ({ pending: 1, done: 1 }),
@@ -85,7 +85,7 @@ assert.equal(missing.code, 'unknown-task')
 
 const lockResult = await readActions.locks({}, {}, '/project', 1000)
 assert.equal(lockResult.ok, true)
-assert.equal(state.swept, true)
+assert.equal(state.swept, undefined)
 assert.equal(lockResult.locks[0].taskId, 'T-1')
 
 console.log('PASS  read actions preserve board/list/get/locks semantics')

@@ -200,7 +200,7 @@ function lifecycleRig(options) {
     writeTask: async (project, id, mutator) => mutator(lifecycleBoard),
     clock: () => 1000,
     writeByName: () => 'user',
-    state: { memory: { locks: [] } },
+    state: { locks: [], locksFor() { return this } },
     ctx: {},
     interruptAssignee: async () => {},
     cleanupInvestigation: async () => {},

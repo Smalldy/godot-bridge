@@ -155,6 +155,7 @@ export function probesOf(task) {
     if (seen.has(id)) continue
     seen.add(id)
     const probe = { id: id, command: command }
+    if (Number.isSafeInteger(entry.expectedExitCode)) probe.expectedExitCode = entry.expectedExitCode
     if (Number.isFinite(entry.timeoutMs) && entry.timeoutMs > 0) probe.timeoutMs = Math.floor(entry.timeoutMs)
     probes.push(probe)
     if (probes.length >= ARTIFACT_PROBES_MAX) break
@@ -431,7 +432,7 @@ function normalisedProbes(raw) {
     const probe = {
       id: limitedText(entry.id, 80) || 'probe-' + String(out.length + 1),
       command: command,
-      exitCode: Number.isFinite(entry.exitCode) ? Math.floor(entry.exitCode) : null,
+      exitCode: Number.isSafeInteger(entry.exitCode) ? entry.exitCode : null,
       timedOut: entry.timedOut === true,
       tail: typeof entry.tail === 'string' ? entry.tail.slice(0, PROBE_TAIL_MAX) : '',
     }
@@ -503,17 +504,26 @@ export function validateTestRecord(input, options) {
   if (adversarial === null) {
     return refusal('invalid-adversarial', 'adversarial probes have the same shape as probes: { id, command, exitCode, tail }')
   }
+  if (new Set(probes.map((p) => p.id)).size !== probes.length) {
+    return refusal('duplicate-probe', 'each executed probe must have a unique id')
+  }
+  const used = new Set()
   const required = Array.isArray(opts.requiredProbes) ? opts.requiredProbes : []
   const missing = []
   for (const requiredProbe of required) {
     if (isObject(requiredProbe) === false) continue
     const wantedId = limitedText(requiredProbe.id, 80)
     const wantedCommand = limitedText(requiredProbe.command, 1000)
-    const found = probes.some(function (probe) {
-      if (wantedId !== '' && probe.id === wantedId) return true
-      return wantedCommand !== '' && probe.command === wantedCommand
-    })
-    if (!found) missing.push(wantedId || wantedCommand)
+    const found = probes.find((probe) => !used.has(probe) && (!wantedId || probe.id === wantedId) && probe.command === wantedCommand)
+    if (!found) {
+      missing.push(wantedId || wantedCommand)
+      continue
+    }
+    used.add(found)
+    const expectedExit = requiredProbe.expectedExitCode ?? 0
+    if (verdict === 'passed' && (found.timedOut || found.exitCode !== expectedExit)) {
+      return refusal('failed-probe', 'required probe ' + found.id + ' must finish with exit code ' + expectedExit)
+    }
   }
   if (missing.length > 0) {
     return refusal(
@@ -602,7 +612,7 @@ export function renderCandidateArtifact(artifact) {
   } else {
     lines.push('- executable probes declared by the task (' + String(probes.length) + '):')
     for (const probe of probes) {
-      lines.push('    [' + String(probe.id) + '] ' + String(probe.command) + (Number.isFinite(probe.timeoutMs) ? ' (timeout ' + String(probe.timeoutMs) + 'ms)' : ''))
+      lines.push('    [' + String(probe.id) + '] ' + String(probe.command) + (probe.expectedExitCode === undefined ? '' : ' (expected exit ' + probe.expectedExitCode + ')') + (Number.isFinite(probe.timeoutMs) ? ' (timeout ' + String(probe.timeoutMs) + 'ms)' : ''))
     }
   }
   lines.push(...hostCheckLines(normaliseHostCheckShape(source.hostCheck)))
@@ -733,7 +743,7 @@ export function renderTesterBrief(task, artifact, reviewRecord, hostCheck, optio
   }
   lines.push(
     '',
-    'Execute the task probes above YOURSELF in the candidate checkout. The record must contain every probe id;',
+    'Execute the task probes above YOURSELF in the candidate checkout. Match every probe id and command. passTest requires the expected exit (default 0) and no timeout;',
     'a verdict that silently skips one is refused.',
     '',
     'Your verdict must be a structured TestRecord; an empty probe list is refused:',

@@ -211,7 +211,7 @@ await check('approveReview returns to its reviewer before the reconciler retires
 await check('passTest returns to its tester before the reconciler retires it', async () => {
   const testerId = passCard.testerId
   state.activity.set(testerId, 'running')
-  const verdict = await rig.api.perform('passTest', { id: passCard.id, evidence: 'checks pass', probes: [{ id: 'suite', command: 'node --test', exitCode: 0, tail: 'PASS 12/12' }] }, callerContext(testerId, 'tester-1'))
+  const verdict = await rig.api.perform('passTest', { id: passCard.id, evidence: 'checks pass', probes: [{ id: 'suite', command: 'npm test', exitCode: 0, tail: 'PASS 12/12' }] }, callerContext(testerId, 'tester-1'))
   assert.equal(verdict.ok, true, 'passTest: ' + JSON.stringify(verdict).slice(0, 900))
   assert.equal(verdict.mergePending, true, 'passTest did not report the merge as pending')
   assert.equal(mergeCalls, 0, 'passTest merged the candidate inline')
@@ -285,7 +285,7 @@ await check('passTest returns without waiting for the merge worker', async () =>
   const testerId = testing.test.deliveredTo.id
   state.activity.set(testerId, 'running')
   const mergeCallsBefore = mergeCalls
-  const verdict = await rig.api.perform('passTest', { id: card.id, evidence: 'decoupled checks', probes: [{ id: 'suite', command: 'node --test', exitCode: 0, tail: 'PASS' }] }, callerContext(testerId, 'tester-3'))
+  const verdict = await rig.api.perform('passTest', { id: card.id, evidence: 'decoupled checks', probes: [{ id: 'suite', command: 'npm test', exitCode: 0, tail: 'PASS' }] }, callerContext(testerId, 'tester-3'))
   assert.equal(verdict.ok, true, 'passTest: ' + JSON.stringify(verdict).slice(0, 900))
   assert.equal(verdict.mergePending, true, 'passTest did not report the merge as pending')
   assert.equal(mergeCalls, mergeCallsBefore, 'passTest entered the merge worker')
@@ -328,7 +328,7 @@ await check('passTest returns without waiting for the merge worker', async () =>
 
 // ── the host tick is still wired to the reconciler ──────────────────────────
 await check('the host tick and the API expose the stage-release reconciler', async () => {
-  const source = readFileSync(new URL('../../plugin/task-center/index.mjs', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../../plugin/task-center/runtime.mjs', import.meta.url), 'utf8')
   const tickStart = source.indexOf('const timer = setInterval(function () {')
   assert.ok(tickStart >= 0, 'the host tick exists')
   assert.ok(

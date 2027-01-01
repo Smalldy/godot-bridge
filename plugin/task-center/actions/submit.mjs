@@ -86,8 +86,8 @@ export function createSubmitAction(deps) {
     if (result.ok === true && result.task !== null && result.task.status !== 'running') {
       // A stale test slot from an earlier round must not describe this one.
       recordStageSlot(ctx, id, 'tester', null, null)
-      const released = locks.releaseTask(state.memory.locks, id)
-      if (released.ok === true) state.memory.locks = released.locks
+      const released = locks.releaseTask(state.locksFor(projectPath).locks, id)
+      if (released.ok === true) state.locksFor(projectPath).locks = released.locks
     }
     // The request is now in review: a task that exhausted its review rounds is
     // blocked for triage, otherwise the host starts the reviewer and hands it
@@ -96,7 +96,7 @@ export function createSubmitAction(deps) {
       if (result.task.status === 'reviewing') {
         const overLimit = await enforceReviewRoundLimit(projectPath, result.task)
         if (overLimit !== null && overLimit.ok === true) {
-          releaseTaskLocks(id)
+          releaseTaskLocks(projectPath, id)
           return overLimit
         }
         const round = result.task.review === null || result.task.review === undefined ? 1 : result.task.review.attempt

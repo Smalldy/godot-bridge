@@ -192,6 +192,12 @@ check('a verdict that skips a declared probe is refused', () => {
   assert.match(refusedPartial.message, /probe-a/)
 })
 
+for (const change of [{ command: 'node -v' }, { id: 'wrong' }, { exitCode: 1 }, { timedOut: true }]) {
+  const bad = await performAs(testerId, 'tester-x', 'passTest', { id: main.id, probes: [{ ...PASS_RECORD.probes[0], ...change }] })
+  assert.equal(bad.ok, false, JSON.stringify(change))
+  assert.equal((await boardTask(main.id)).test.status, 'pending')
+}
+
 // ── a failed test returns to running; an unchanged candidate reuses hostCheck ─
 const failedFirst = await performAs(testerId, 'tester-x', 'failTest', Object.assign({ id: main.id }, { probes: PASS_RECORD.probes }))
 check('failTest persists the TestRecord and returns the card to running', () => {

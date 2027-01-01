@@ -24,7 +24,7 @@ export const PROJECT = join(process.cwd(), 'demo-project')
  */
 export function createStrictCtx(base, declared) {
   const allowed = new Set(Array.isArray(declared) ? declared : [])
-  const ctxMethods = ['get', 'inject', 'effect', 'on', 'off', 'once', 'emit', 'logger']
+  const ctxMethods = ['get', 'inject', 'plugin', 'effect', 'on', 'off', 'once', 'emit', 'logger']
   return new Proxy(base === undefined || base === null ? {} : base, {
     get(target, prop) {
       if (typeof prop === 'symbol' || prop === 'then') return undefined
@@ -334,6 +334,7 @@ export function createRig(options) {
   const git = opts.git === undefined ? createFakeGit(opts.gitOptions) : opts.git
   const scheduler = createDispatcher(ctx, {
     state: state,
+    leaseGate: opts.leaseGate,
     projectPath: () => project,
     allowSpawn: opts.allowSpawn !== false,
     git: git,
@@ -346,6 +347,7 @@ export function createRig(options) {
   })
   const api = createApi(ctx, {
     state: state,
+    leaseGate: opts.leaseGate,
     scheduler: scheduler,
     git: git,
     now: opts.now,
@@ -405,7 +407,7 @@ export function createFakeTaskAgents(options) {
       return Array.from(live).map((id) => ({ kind: 'child', id: id, name: id, activity: 'running' }))
     },
     rootFor(rootId) {
-      return rootId === 'session-lead' ? { id: 'session-lead', name: 'lead' } : null
+      return rootId === 'session-lead' || opts.children?.includes(rootId) ? { id: 'session-lead', name: 'lead' } : null
     },
     async listFor(rootId) {
       if (typeof rootId !== 'string' || rootId === '') return []

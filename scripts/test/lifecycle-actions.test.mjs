@@ -4,7 +4,7 @@ import { createRig, createFakeTaskAgents } from './support/fixtures.mjs'
 
 const task = { id: 'T-1', status: 'running', kind: 'dev' }
 const board = { tasks: [task] }
-const state = { memory: { locks: [] } }
+const state = { locks: [], locksFor() { return this } }
 const events = { released: [], cleaned: [] }
 const model = {
   findTask: (source, id) => source.tasks.filter((candidate) => candidate.id === id)[0],
@@ -131,7 +131,7 @@ assert.equal((await actions.reopen({}, { by: 'user' }, '/project')).code, 'missi
     writeTask: async (project, id, mutator) => mutator(fakeBoard),
     clock: () => 1000,
     writeByName: () => 'user',
-    state: { memory: { locks: [] } },
+    state: { locks: [], locksFor() { return this } },
     ctx: {},
     cleanupInvestigation: async () => {},
     failure: (code, message) => ({ ok: false, code: code, message: message }),
